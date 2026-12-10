@@ -94,14 +94,10 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
             return 0
         }
 
-        int count = 1
-        for (int i = 0; i < objectPath.length(); i++) {
-            if (objectPath.charAt(i) == ('/' as char)) {
-                count++
-            }
-        }
-
-        return count
+        // Same segmentation as getName()/subpath(): a trailing slash (a directory marker) is not a name.
+        // Counting it made every directory one level deeper than its files, so Nextflow's directory walk
+        // (FileHelper.visitFiles compares nameCount to the glob depth) skipped whole subtrees.
+        return objectPath.split("/").length
     }
 
     @Override

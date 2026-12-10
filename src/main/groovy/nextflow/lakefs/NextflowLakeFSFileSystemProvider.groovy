@@ -512,8 +512,13 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
     @Override
     DirectoryStream<Path> newDirectoryStream(Path dir, DirectoryStream.Filter<? super Path> filter) throws IOException {
         final NextflowLakeFSPath lakeFSPath = (NextflowLakeFSPath) dir
+        // List the children of the directory. A bare prefix with a '/' delimiter returns the prefix itself
+        // as a single common prefix ("dir/"), not what is under it, so ask for "dir/".
+        final String prefix = lakeFSPath.objectPath.isEmpty() || lakeFSPath.objectPath.endsWith('/')
+                ? lakeFSPath.objectPath
+                : lakeFSPath.objectPath + '/'
         Iterator<NextflowLakeFSPath> lakeFSPathStream = lakeFSClient
-                .listObjects(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+                .listObjects(lakeFSPath.repository(), lakeFSPath.ref(), prefix)
                 .getResults()
                 .stream()
                 .map(objectSummary -> {
