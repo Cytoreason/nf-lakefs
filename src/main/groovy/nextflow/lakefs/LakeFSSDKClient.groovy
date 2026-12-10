@@ -85,8 +85,35 @@ class LakeFSSDKClient {
             throw new UnsupportedOperationException("Directory listing not fully supported")
         } else {
             // Handle file path
-            return getObjectStats(repo, ref, objectPath, presign)
+            try {
+                return getObjectStats(repo, ref, objectPath, presign)
+            } catch (NoSuchFileException e) {
+                // lakeFS has no directories: a prefix that is not itself an object is a 404 on stat.
+                // Nextflow builds task work directories with resolve(), which never leaves a trailing
+                // slash, so a path with objects under it must still be reported as a directory.
+                if (hasObjectsUnder(repo, ref, objectPath)) {
+                    return new ObjectStats(
+                            path: objectPath,
+                            pathType: ObjectStats.PathTypeEnum.COMMON_PREFIX,
+                            mtime: 0,
+                            checksum: "",
+                            physicalAddress: ""
+                    )
+                }
+                throw e
+            }
         }
+    }
+
+    private boolean hasObjectsUnder(String repo, String ref, String objectPath) {
+        def results = objectsApi.listObjects(repo, ref)
+                .prefix(objectPath + '/')
+                .delimiter('/')
+                .amount(1)
+                .userMetadata(false)
+                .execute()
+                .results
+        return results && !results.isEmpty()
     }
 
     ObjectStats getObjectStats(String repo, String ref, String objectPath, boolean presign) {

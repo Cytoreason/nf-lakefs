@@ -5,9 +5,12 @@ import io.lakefs.clients.sdk.BranchesApi
 import io.lakefs.clients.sdk.ObjectsApi
 import io.lakefs.clients.sdk.TagsApi
 import io.lakefs.clients.sdk.model.BranchCreation
+import io.lakefs.clients.sdk.model.ObjectStats
 import io.lakefs.clients.sdk.model.ObjectStatsList
 import io.lakefs.clients.sdk.model.Ref
 import spock.lang.Specification
+
+import java.nio.file.NoSuchFileException
 
 class LakeFSSDKClientSpec extends Specification {
 
@@ -366,5 +369,94 @@ class LakeFSSDKClientSpec extends Specification {
             execute() >> { throw new ApiException(500, 'Internal Server Error') }
         }
         thrown(ApiException)
+    }
+
+    // ---- getPathStats: a prefix without a trailing slash (issue #50) ----
+
+    private LakeFSSDKClient clientWithObjectsApi(ObjectsApi api) {
+        def client = new LakeFSSDKClient([apiUrl: 'http://localhost:8000/api/v1', accessKey: 'test', secretKey: 'test'])
+        client.objectsApi = api
+        return client
+    }
+
+    private ObjectsApi.APIstatObjectRequest statRequest(Closure<ObjectStats> result) {
+        def req = Stub(ObjectsApi.APIstatObjectRequest)
+        req.presign(_) >> req
+        req.execute() >> { result.call() }
+        return req
+    }
+
+    private ObjectsApi.APIlistObjectsRequest listRequest(List<String> paths, List<String> seenPrefixes = []) {
+        def req = Stub(ObjectsApi.APIlistObjectsRequest)
+        req.prefix(_) >> { String p -> seenPrefixes << p; req }
+        req.delimiter(_) >> req
+        req.amount(_) >> req
+        req.userMetadata(_) >> req
+        req.presign(_) >> req
+        req.execute() >> {
+            def list = new ObjectStatsList()
+            paths.each { list.addResultsItem(new ObjectStats().path(it).pathType(ObjectStats.PathTypeEnum.OBJECT)) }
+            list
+        }
+        return req
+    }
+
+    def 'getPathStats reports a prefix without trailing slash as a directory when objects exist under it'() {
+        given:
+        def api = Stub(ObjectsApi)
+        def seen = []
+        api.statObject('repo', 'branch', 'work/ab/cdef') >> statRequest({ throw new ApiException(404, 'Not Found') })
+        api.listObjects('repo', 'branch') >> listRequest(['work/ab/cdef/out_1.txt'], seen)
+        def client = clientWithObjectsApi(api)
+
+        when:
+        def stats = client.getPathStats('repo', 'branch', 'work/ab/cdef')
+
+        then:
+        stats.pathType == ObjectStats.PathTypeEnum.COMMON_PREFIX
+        seen == ['work/ab/cdef/']
+    }
+
+    def 'getPathStats still throws NoSuchFileException when nothing exists at or under the path'() {
+        given:
+        def api = Stub(ObjectsApi)
+        api.statObject('repo', 'branch', 'work/ab/cdef') >> statRequest({ throw new ApiException(404, 'Not Found') })
+        api.listObjects('repo', 'branch') >> listRequest([])
+        def client = clientWithObjectsApi(api)
+
+        when:
+        client.getPathStats('repo', 'branch', 'work/ab/cdef')
+
+        then:
+        thrown(NoSuchFileException)
+    }
+
+    def 'getPathStats returns the object when one exists at the path, without listing'() {
+        given:
+        def api = Mock(ObjectsApi)
+        def expected = new ObjectStats().path('work/file.txt').pathType(ObjectStats.PathTypeEnum.OBJECT)
+        def client = clientWithObjectsApi(api)
+
+        when:
+        def stats = client.getPathStats('repo', 'branch', 'work/file.txt')
+
+        then:
+        1 * api.statObject('repo', 'branch', 'work/file.txt') >> statRequest({ expected })
+        0 * api.listObjects(*_)
+        stats.is(expected)
+    }
+
+    def 'getPathStats does not mask a server error as a missing directory'() {
+        given:
+        def api = Stub(ObjectsApi)
+        api.statObject('repo', 'branch', 'work/ab/cdef') >> statRequest({ throw new ApiException(500, 'boom') })
+        def client = clientWithObjectsApi(api)
+
+        when:
+        client.getPathStats('repo', 'branch', 'work/ab/cdef')
+
+        then:
+        def e = thrown(ApiException)
+        e.code == 500
     }
 }
