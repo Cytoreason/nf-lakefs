@@ -24,7 +24,18 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
 
     NextflowLakeFSFileSystemProvider.LakeFSFileAttributes cachedAttributes
 
+    /**
+     * True for the pieces returned by subpath()/getName(int). Every other path is a full repository path (always
+     * absolute here); without this flag resolve() could not tell "97/0f45" (a piece to append) from a full path.
+     */
+    final boolean relative
+
     NextflowLakeFSPath(NextflowLakeFSFileSystem lakeFSFileSystem, String objectPath) {
+        this(lakeFSFileSystem, objectPath, false)
+    }
+
+    NextflowLakeFSPath(NextflowLakeFSFileSystem lakeFSFileSystem, String objectPath, boolean relative) {
+        this.relative = relative
         this.lakeFSFileSystem = lakeFSFileSystem
         def normalized = objectPath
                 .replaceAll(/\/+/, "/")   // collapse multiple slashes
@@ -47,7 +58,7 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
 
     @Override
     boolean isAbsolute() {
-        return true
+        return !relative
     }
 
     @Override
@@ -121,7 +132,7 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
             throw new IllegalArgumentException("Index " + index + " is out of bounds")
         }
 
-        return new NextflowLakeFSPath(lakeFSFileSystem, parts[index])
+        return new NextflowLakeFSPath(lakeFSFileSystem, parts[index], true)
     }
 
     @Override
@@ -147,7 +158,7 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
             subpath.append(parts[i])
         }
 
-        return new NextflowLakeFSPath(lakeFSFileSystem, subpath.toString())
+        return new NextflowLakeFSPath(lakeFSFileSystem, subpath.toString(), true)
     }
 
     @Override
@@ -297,11 +308,15 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
             return new NextflowLakeFSPath(lakeFSFileSystem, otherPath.objectPath)
         }
 
-        if (!otherPath.objectPath.startsWith(objectPath)) {
+        // "a/b" is a parent of "a/b/c" but not of "a/bc/d"
+        if (!otherPath.objectPath.startsWith(objectPath) ||
+                !(objectPath.endsWith('/') || otherPath.objectPath.startsWith(objectPath + '/'))) {
             throw new IllegalArgumentException("Cannot relativize paths that don't have hierarchical relationship ${otherPath.objectPath} ${objectPath}")
         }
 
-        String relativePath = otherPath.objectPath.substring(objectPath.length())
+        // A relative path never starts with a slash. A leading one made targetDir.resolve(relative) mean
+        // "absolute within the ref" and drop the whole target prefix (Nextflow's PublishOp does exactly that).
+        String relativePath = otherPath.objectPath.substring(objectPath.length()).replaceFirst(/^\/+/, '')
         return Paths.get(relativePath)
     }
 

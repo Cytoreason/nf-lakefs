@@ -48,4 +48,62 @@ class NextflowLakeFSPathParentSpec extends Specification {
         expect:
         (p('a/b/c.txt').resolveSibling('d.txt') as NextflowLakeFSPath).objectPath == 'a/b/d.txt'
     }
+
+    // ---- subpath()/getName() are relative; resolve() appends them (Nextflow's PublishOp.getTaskDir) ----
+    // Nextflow derives a task dir as base.resolve(file.subpath(base.nameCount, base.nameCount + 2)). isAbsolute()
+    // was always true, so resolve() returned the bare subpath ("97/0f45...") without the base, and the later
+    // taskDir.relativize(file) failed with "Cannot relativize paths that don't have hierarchical relationship".
+
+    def 'the task dir derived the way Nextflow does keeps the bucket dir prefix'() {
+        given:
+        def base = p('e2-nextflow-link-test')
+        def file = p('e2-nextflow-link-test/97/0f45817bae/sample_loading/part-0/x.parquet')
+        def len = base.nameCount
+
+        when:
+        def taskDir = base.resolve(file.subpath(len, len + 2)) as NextflowLakeFSPath
+
+        then:
+        file.startsWith(base)
+        taskDir.objectPath == 'e2-nextflow-link-test/97/0f45817bae'
+        taskDir.relativize(file).toString() == 'sample_loading/part-0/x.parquet'
+    }
+
+    def 'subpath and getName are relative, full paths are absolute'() {
+        given:
+        def file = p('a/b/c/d.txt')
+
+        expect:
+        file.isAbsolute()
+        !file.subpath(0, 2).isAbsolute()
+        !file.getName(1).isAbsolute()
+        (file.subpath(1, 3) as NextflowLakeFSPath).objectPath == 'b/c'
+    }
+
+    def 'resolving a full lakefs path still returns that path'() {
+        expect:
+        (p('base').resolve(p('x/y')) as NextflowLakeFSPath).objectPath == 'x/y'
+    }
+
+    def 'relativize is a relative path and resolving it on another base keeps that base'() {
+        given: 'what PublishOp does: targetDir.resolve(sourceTaskDir.relativize(file).toString())'
+        def taskDir = p('work/97/0f45')
+        def file = p('work/97/0f45/sample_loading/part-0/x.parquet')
+        def targetDir = p('notebook_test/disease=uc')
+
+        when:
+        def rel = taskDir.relativize(file).toString()
+
+        then:
+        rel == 'sample_loading/part-0/x.parquet'
+        (targetDir.resolve(rel) as NextflowLakeFSPath).objectPath == 'notebook_test/disease=uc/sample_loading/part-0/x.parquet'
+    }
+
+    def 'relativize rejects a sibling that only shares a name prefix'() {
+        when:
+        p('work/97/0f45').relativize(p('work/97/0f456/x.txt'))
+
+        then:
+        thrown(IllegalArgumentException)
+    }
 }
