@@ -571,6 +571,19 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
 
     @Override
     void copy(Path source, Path target, CopyOption... options) {
+        if (source instanceof NextflowLakeFSPath && target instanceof NextflowLakeFSPath) {
+            final src = (NextflowLakeFSPath) source
+            final dst = (NextflowLakeFSPath) target
+            if (src.repository() == dst.repository() && !isDirectory(source)) {
+                // Same repository: ask lakeFS to copy. Linking the source's physical address fails with
+                // "address is not signed" because it lies inside this repository's storage namespace.
+                if (log.isDebugEnabled())
+                    log.debug("copying " + src + " to " + dst + " with the lakeFS copy api")
+                dst.setCachedAttributes(null)
+                lakeFSClient.copyObject(src.repository(), src.ref(), src.objectPath, dst.ref(), dst.objectPath)
+                return
+            }
+        }
         if (source instanceof NextflowLakeFSPath) {
             def lakefsSource = (NextflowLakeFSPath) source
             final sourceRepo = lakefsSource.repository()

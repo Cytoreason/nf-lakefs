@@ -10,6 +10,7 @@ import io.lakefs.clients.sdk.StagingApi
 import io.lakefs.clients.sdk.TagsApi
 import io.lakefs.clients.sdk.model.BranchCreation
 import io.lakefs.clients.sdk.model.CommitCreation
+import io.lakefs.clients.sdk.model.ObjectCopyCreation
 import io.lakefs.clients.sdk.model.ObjectStats
 import io.lakefs.clients.sdk.model.ObjectStatsList
 import io.lakefs.clients.sdk.model.StagingLocation
@@ -61,6 +62,16 @@ class LakeFSSDKClient {
 
     void linkPhysicalAddress(String repository, String branch, String objectPath, StagingMetadata stagingMetadata) {
         stagingApi.linkPhysicalAddress(repository, branch, objectPath, stagingMetadata).execute()
+    }
+
+    /**
+     * Server side copy of an object to a branch of the same repository (no data transfer).
+     * lakeFS refuses to link a physical address inside the repository's own storage namespace, so this
+     * is the way to copy between refs of one repository.
+     */
+    ObjectStats copyObject(String repository, String srcRef, String srcPath, String destBranch, String destPath) {
+        return objectsApi.copyObject(repository, destBranch, destPath,
+                new ObjectCopyCreation().srcPath(srcPath).srcRef(srcRef)).execute()
     }
 
     Object headObject(String repo, String ref, String objectPath) {

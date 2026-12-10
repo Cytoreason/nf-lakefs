@@ -1,6 +1,7 @@
 package nextflow.lakefs
 
 import io.lakefs.clients.sdk.ApiException
+import io.lakefs.clients.sdk.model.ObjectStats
 import spock.lang.Specification
 
 import java.nio.file.NoSuchFileException
@@ -326,5 +327,53 @@ class NextflowLakeFSFileSystemProviderSpec extends Specification {
         1 * client.headObject('repo', 'branch', 'work/ab/output') >> { throw new ApiException(500, 'boom') }
         0 * client.hasObjectsUnder(*_)
         !result
+    }
+
+    // ---- copy(): lakeFS -> lakeFS in the same repository ----
+    // Linking the source's physical address is rejected by lakeFS for addresses inside the repository's own
+    // storage namespace ("address is not signed"), so a same-repo copy must use lakeFS's server-side copy.
+
+    private NextflowLakeFSPath lakeFSPathIn(NextflowLakeFSFileSystemProvider provider, String repo, String ref, String objectPath) {
+        def fs = new NextflowLakeFSFileSystem(provider, URI.create("lakefs://${repo}/${ref}"), repo, ref)
+        return new NextflowLakeFSPath(fs, objectPath)
+    }
+
+    private ObjectStats objectStats(String path) {
+        return new ObjectStats().path(path).pathType(ObjectStats.PathTypeEnum.OBJECT).sizeBytes(3L)
+    }
+
+    def 'copy between two refs of the same repository uses the server side copy'() {
+        given:
+        def provider = new NextflowLakeFSFileSystemProvider()
+        def client = Mock(LakeFSSDKClient)
+        provider.lakeFSClient = client
+        def source = lakeFSPathIn(provider, 'repo', 'work', 'work/ab/cd/out.parquet')
+        def target = lakeFSPathIn(provider, 'repo', 'main', 'published/out.parquet')
+
+        when:
+        provider.copy(source, target)
+
+        then:
+        _ * client.getPathStats(*_) >> objectStats('work/ab/cd/out.parquet')
+        1 * client.copyObject('repo', 'work', 'work/ab/cd/out.parquet', 'main', 'published/out.parquet')
+        0 * client.linkPhysicalAddress(*_)
+        0 * client.getStagingLocation(*_)
+        noExceptionThrown()
+    }
+
+    def 'copy to another repository does not use the same repository server side copy'() {
+        given:
+        def provider = new NextflowLakeFSFileSystemProvider()
+        def client = Mock(LakeFSSDKClient)
+        provider.lakeFSClient = client
+        def source = lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet')
+        def target = lakeFSPathIn(provider, 'other-repo', 'main', 'a/out.parquet')
+
+        when:
+        try { provider.copy(source, target) } catch (Throwable ignored) { /* the rest of the path needs a live backend */ }
+
+        then:
+        _ * client.getPathStats(*_) >> objectStats('a/out.parquet')
+        0 * client.copyObject(*_)
     }
 }
