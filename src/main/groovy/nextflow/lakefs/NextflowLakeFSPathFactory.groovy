@@ -23,8 +23,22 @@ class NextflowLakeFSPathFactory extends FileSystemPathFactory {
         if (!path) throw new IllegalArgumentException("Missing lakefs path argument")
         if (!path.startsWith('lakefs://')) throw new IllegalArgumentException("lakefs path must start with lakefs:// prefix -- offending value '$path'")
         // note: this URI constructor parse the path parameter and extract the `scheme` and `authority` components
-        final uri = new URI(null,null, path,null,null)
+        final uri = toUri(path)
         return (NextflowLakeFSPath) FileHelper.getOrCreateFileSystemFor(uri, config()).provider().getPath(uri)
+    }
+
+    /**
+     * Accepts both an already encoded uri string (what toUriString() hands out, e.g. for task inputs:
+     * "dataset_id=x" is kept, "a%20b" is a space) and a plain literal string typed by a user ("a b", "100%").
+     * The multi-argument constructor always quotes '%', so using it on an encoded string double encodes it.
+     */
+    static URI toUri(String path) {
+        try {
+            return new URI(path)
+        }
+        catch (URISyntaxException ignored) {
+            return new URI(null, null, path, null, null)
+        }
     }
 
     static private Map config() {

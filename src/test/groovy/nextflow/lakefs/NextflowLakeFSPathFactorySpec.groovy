@@ -49,4 +49,27 @@ class NextflowLakeFSPathFactorySpec extends Specification {
         then:
         NextflowLakeFSPathFactory.getUriString(path) == 'lakefs://cbcrg-eu/raw/x_r1.fq'
     }
+
+    def 'should round trip object keys through the uri string'() {
+        given:
+        Global.config = [lakefs:[apiUrl:"http://localhost:8000/api/v1/", accessKey:"key", secretKey:"pass"]]
+
+        when: 'a key is rendered as a uri string and parsed back, as happens for task inputs'
+        def original = NextflowLakeFSPathFactory.parse("lakefs://repo/main/${KEY}")
+        def str = NextflowLakeFSPathFactory.getUriString(original)
+        def parsed = (NextflowLakeFSPath) NextflowLakeFSPathFactory.parse(str)
+
+        then:
+        original.getObjectPath() == KEY
+        parsed.getObjectPath() == KEY
+
+        where:
+        KEY << [
+                'work/ab/cd/output/dataset_id=GSE75214/sample_annotations.parquet',
+                'work/a b/file name.txt',
+                'work/a+b/c.txt',
+                'work/100%/x.txt',
+                'work/a&b;c,d/x.txt',
+        ]
+    }
 }

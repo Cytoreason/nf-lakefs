@@ -301,15 +301,10 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
 
     @Override
     URI toUri() {
-//        String encodedRef = ref ? URLEncoder.encode(ref, 'UTF-8') : ""
-        String encodedPath = objectPath ? URLEncoder.encode(objectPath, 'UTF-8').replace('%2F', '/') : ""
-
-        String path = ""
-        if (encodedPath) {
-            path += encodedPath
-        }
-
-        return new URI("${fileSystem.provider().getScheme()}://${repository()}/${ref()}/${path}")
+        // The multi-argument URI constructor quotes only what is illegal in a path (space, '%', ...) and leaves
+        // '=', '+', ',' etc. alone, so the result parses back to the same key (see NextflowLakeFSPathFactory.create).
+        // URLEncoder is a form encoder (space -> '+', '=' -> '%3D') and did not round trip.
+        return new URI(fileSystem.provider().getScheme(), repository(), "/${ref()}/${objectPath ?: ''}".toString(), null, null)
     }
 
     @Override
