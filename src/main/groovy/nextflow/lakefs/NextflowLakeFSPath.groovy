@@ -80,11 +80,17 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
             return null
         }
 
-        final lastSlash = objectPath.lastIndexOf('/')
+        // The parent keeps its trailing slash: it is a directory, and in lakeFS "foo" (an object) and "foo/" (a
+        // directory) can both exist, so the slash is what tells them apart.
+        // But the path we start from may itself end with a slash ("a/b/"): strip it before going up, otherwise
+        // the parent of "a/b/" is "a/b/" again and every further .parent returns the same directory
+        // (pipelines deriving metadata from f.parent.parent.name got the wrong segment).
+        final trimmed = objectPath.endsWith('/') ? objectPath.substring(0, objectPath.length() - 1) : objectPath
+        final lastSlash = trimmed.lastIndexOf('/')
         if (lastSlash == -1) {
             return new NextflowLakeFSPath(lakeFSFileSystem, "")
         } else {
-            return new NextflowLakeFSPath(lakeFSFileSystem, objectPath.substring(0, lastSlash + 1))
+            return new NextflowLakeFSPath(lakeFSFileSystem, trimmed.substring(0, lastSlash + 1))
         }
     }
 
