@@ -2,10 +2,12 @@ package nextflow.lakefs
 
 
 import groovy.transform.CompileStatic
+import nextflow.file.FileHelper
 
 import java.nio.file.FileStore
 import java.nio.file.FileSystem
 import java.nio.file.Path
+import java.nio.file.Paths
 import java.nio.file.PathMatcher
 import java.nio.file.WatchService
 import java.nio.file.attribute.UserPrincipalLookupService
@@ -87,22 +89,22 @@ class NextflowLakeFSFileSystem extends FileSystem {
         return new NextflowLakeFSPath(this, path)
     }
 
+    /**
+     * Nextflow collects glob outputs by matching {@code folder.relativize(file)} against the glob. For a
+     * folder whose object path has no trailing slash (every task work directory, as they are built with
+     * resolve()), {@link NextflowLakeFSPath#relativize} returns a leading-slash path ("/disease=x/y.parquet"),
+     * which a relative glob never matches. Match on the path without that leading slash.
+     */
     @Override
     PathMatcher getPathMatcher(String syntaxAndPattern) {
-        throw new UnsupportedOperationException("no path matcher")
-//        final pos = syntaxAndPattern.indexOf(':')
-//        if (pos <= 0 || pos == syntaxAndPattern.length() - 1) {
-//            throw new IllegalArgumentException("Invalid path matcher syntax: $syntaxAndPattern")
-//        }
-//
-//        final syntax = syntaxAndPattern.substring(0, pos)
-//        final pattern = syntaxAndPattern.substring(pos + 1)
-//
-//        if (syntax != "glob" && syntax != "regex") {
-//            throw new UnsupportedOperationException("Unsupported path matcher syntax: $syntax")
-//        }
-//
-//        return FileHelper.getPathMatcherFor("($syntax)$pattern", this)
+        final PathMatcher delegate = FileHelper.getDefaultPathMatcher(syntaxAndPattern)
+        return new PathMatcher() {
+            @Override
+            boolean matches(Path path) {
+                final String text = path.toString()
+                return delegate.matches(text.startsWith('/') ? Paths.get(text.replaceFirst(/^\/+/, '')) : path)
+            }
+        }
     }
 
     @Override

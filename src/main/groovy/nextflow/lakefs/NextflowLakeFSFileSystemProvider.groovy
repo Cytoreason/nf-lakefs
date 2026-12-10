@@ -1,5 +1,6 @@
 package nextflow.lakefs
 
+import io.lakefs.clients.sdk.ApiException
 import com.google.common.base.Preconditions
 import groovy.transform.CompileStatic
 import io.lakefs.clients.sdk.model.ObjectStats
@@ -754,7 +755,15 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                 if (lakeFSPath.objectPath.isEmpty() || lakeFSPath.objectPath.endsWith("/")) {
                     lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
                 } else {
-                    lakeFSClient.headObject(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+                    try {
+                        lakeFSClient.headObject(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+                    } catch (ApiException e) {
+                        // lakeFS has no directories: a prefix that is not itself an object is a 404.
+                        // A path with objects under it (e.g. a directory output) still exists.
+                        if (e.code != 404)
+                            return false
+                        return lakeFSClient.hasObjectsUnder(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+                    }
                 }
                 return true
             } catch (Exception ignore) {

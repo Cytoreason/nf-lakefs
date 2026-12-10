@@ -1,5 +1,6 @@
 package nextflow.lakefs
 
+import io.lakefs.clients.sdk.ApiException
 import spock.lang.Specification
 
 import java.nio.file.NoSuchFileException
@@ -258,5 +259,72 @@ class NextflowLakeFSFileSystemProviderSpec extends Specification {
 
         expect:
         NextflowLakeFSFileSystemProvider.CloudProvidersSpecificFactories.resolveUploadChecksum(headers) == '43f09610ff86f4177626ce1107510bc9'
+    }
+
+    // ---- exists(): a directory path without a trailing slash (issue #50) ----
+
+    private NextflowLakeFSPath lakeFSPath(NextflowLakeFSFileSystemProvider provider, String objectPath) {
+        def fs = new NextflowLakeFSFileSystem(provider, URI.create('lakefs://repo/branch'), 'repo', 'branch')
+        return new NextflowLakeFSPath(fs, objectPath)
+    }
+
+    def 'exists is true for an object'() {
+        given:
+        def provider = new NextflowLakeFSFileSystemProvider()
+        def client = Mock(LakeFSSDKClient)
+        provider.lakeFSClient = client
+
+        when:
+        def result = provider.exists(lakeFSPath(provider, 'work/ab/file.txt'))
+
+        then:
+        1 * client.headObject('repo', 'branch', 'work/ab/file.txt')
+        0 * client.hasObjectsUnder(*_)
+        result
+    }
+
+    def 'exists is true for a directory without a trailing slash when objects exist under it'() {
+        given:
+        def provider = new NextflowLakeFSFileSystemProvider()
+        def client = Mock(LakeFSSDKClient)
+        provider.lakeFSClient = client
+
+        when:
+        def result = provider.exists(lakeFSPath(provider, 'work/ab/output'))
+
+        then:
+        1 * client.headObject('repo', 'branch', 'work/ab/output') >> { throw new ApiException(404, 'Not Found') }
+        1 * client.hasObjectsUnder('repo', 'branch', 'work/ab/output') >> true
+        result
+    }
+
+    def 'exists is false when there is neither an object nor anything under the path'() {
+        given:
+        def provider = new NextflowLakeFSFileSystemProvider()
+        def client = Mock(LakeFSSDKClient)
+        provider.lakeFSClient = client
+
+        when:
+        def result = provider.exists(lakeFSPath(provider, 'work/ab/output'))
+
+        then:
+        1 * client.headObject('repo', 'branch', 'work/ab/output') >> { throw new ApiException(404, 'Not Found') }
+        1 * client.hasObjectsUnder('repo', 'branch', 'work/ab/output') >> false
+        !result
+    }
+
+    def 'exists is false on a server error and does not fall back to listing'() {
+        given:
+        def provider = new NextflowLakeFSFileSystemProvider()
+        def client = Mock(LakeFSSDKClient)
+        provider.lakeFSClient = client
+
+        when:
+        def result = provider.exists(lakeFSPath(provider, 'work/ab/output'))
+
+        then:
+        1 * client.headObject('repo', 'branch', 'work/ab/output') >> { throw new ApiException(500, 'boom') }
+        0 * client.hasObjectsUnder(*_)
+        !result
     }
 }

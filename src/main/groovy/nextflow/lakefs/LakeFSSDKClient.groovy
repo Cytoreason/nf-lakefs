@@ -105,7 +105,7 @@ class LakeFSSDKClient {
         }
     }
 
-    private boolean hasObjectsUnder(String repo, String ref, String objectPath) {
+    boolean hasObjectsUnder(String repo, String ref, String objectPath) {
         def results = objectsApi.listObjects(repo, ref)
                 .prefix(objectPath + '/')
                 .delimiter('/')

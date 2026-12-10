@@ -95,4 +95,7 @@ test {
     // physical_path links back. Honours an explicit override if already provided.
     systemProperty('aws.requestChecksumCalculation',
             System.getProperty('aws.requestChecksumCalculation') ?: 'when_required')
+    // Nextflow's glob support (nextflow.file.Globs) reflects into sun.nio.fs; the Nextflow launcher opens
+    // it at runtime, the bare test JVM does not.
+    jvmArgs '--add-opens=java.base/sun.nio.fs=ALL-UNNAMED'
 }
