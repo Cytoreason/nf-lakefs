@@ -56,7 +56,7 @@ lakefs {
 | `autoCreateBranchSource` | No | `main` | Source branch to create new branches from |
 | `readTimeout` | No | `60s` | HTTP read timeout for lakeFS API calls |
 | `connectTimeout` | No | `30s` | HTTP connect timeout for lakeFS API calls |
-| `allowedSchemaBucketsForLinking` | No | `[]` | Whitelist of cloud storage scheme+bucket prefixes (e.g. `s3://bucket`, `gs://bucket`) allowed as link sources when the source bucket differs from the repository's backing bucket. Only used with `physical_path` transfer mode. |
+| `allowedSchemaBucketsForLinking` | No | `[]` | Whitelist of cloud storage scheme+bucket entries (e.g. `s3://bucket`, `gs://bucket`; bucket name patterns such as `gs://*-public-*` or `*` for any are accepted, see below) allowed as link sources when the source bucket differs from the repository's backing bucket. Only used with `physical_path` transfer mode. |
 | `autoCommit` | No | `false` | Automatically commit the branch backing the workflow output directory once the workflow completes successfully. See [Committing Changes](#committing-changes). |
 ### Auto-Create Branch
 
@@ -74,16 +74,16 @@ lakefs {
 
 With this configuration, writing to `lakefs://my-repo/new-branch/file.txt` will automatically create `new-branch` from `main` if it doesn't already exist.
 
-### allowedSchemaBucketForLinking
+### allowedSchemaBucketsForLinking
 
 When using `java.nio.file.Files.createLink()` or when using Link mode on publishing, the plugin may need to determine whether two paths refer to the same underlying cloud storage backend .
 
-The `allowedSchemaBucketForLinking` option allows you to explicitly whitelist cloud storage **scheme + bucket** combinations that are allowed to be treated as equivalent backends for linking as source for a target repository which has a namespace defined with different backed storage.
+The `allowedSchemaBucketsForLinking` option allows you to explicitly whitelist cloud storage **scheme + bucket** combinations that are allowed to be treated as equivalent backends for linking as source for a target repository which has a namespace defined with different backed storage.
 
 As an example you might have a repo lakefs://repo1 which has a namespace defined for gs://bucket-back so you can link files to this repo from ; 'gs://bucket1' and 'gs://bucket2' by setting :  
 ```groovy
 lakefs {
-    allowedSchemaBucketForLinking = [
+    allowedSchemaBucketsForLinking = [
             'gs://bucket1',
             'gs://bucket2'
     ]
@@ -93,12 +93,35 @@ lakefs {
 The same applies to S3-backed repos:
 ```groovy
 lakefs {
-    allowedSchemaBucketForLinking = [
+    allowedSchemaBucketsForLinking = [
             's3://bucket1',
             's3://bucket2'
     ]
 }
 ```
+
+#### Patterns
+
+An entry can also be a pattern for the bucket name, with `*` for any characters and `?` for exactly one; everything else is literal:
+
+| Entry | Allows linking from |
+|---|---|
+| `gs://bucket1` | exactly that bucket (as before) |
+| `gs://*-public-*` | every GCS bucket whose name contains `-public-` |
+| `s3://*` | every S3 bucket |
+| `*` | every bucket of the repository's storage backend |
+
+```groovy
+lakefs {
+    allowedSchemaBucketsForLinking = ['gs://bucket1', 'gs://*-public-*']
+}
+```
+
+Notes:
+- The scheme must still match the repository's storage backend, whatever the entry says: a `gs://` object is never linked into an S3-backed repository.
+- Objects inside the repository's own storage namespace are never linked (lakeFS only accepts those with a signature it issued); they are copied.
+- lakeFS does not read the object when it is linked, so a link to a bucket it has no access to only fails when someone reads it. A linked object also lives only as long as its source does. A bare `*` therefore leaves that decision to whoever sets it, and the plugin logs a warning when it is used.
+- The list can also be assigned at runtime to the provider's `allowedSchemaBucketsForLinking` property; it accepts the same entries and is combined with the configured list.
 
 When using `physical_path` with an S3-backed lakeFS repository, also configure your AWS credentials in `nextflow.config`:
 ```groovy

@@ -69,7 +69,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
      */
     List<URI> allowedSchemaBucketsForLinking = []
     /** The same, from the {@code lakefs.allowedSchemaBucketsForLinking} configuration; rebuilt on every file system creation. */
-    private volatile List<URI> configuredAllowedSchemaBucketsForLinking = []
+    private volatile List<String> configuredAllowedSchemaBucketsForLinking = []
     private final Map<String, String> repoStorageNamespaceCache = new ConcurrentHashMap<>()
 
     @Override
@@ -189,10 +189,11 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
     }
 
     /** The configured whitelist plus the one set at runtime, without duplicates. */
-    List<URI> getEffectiveAllowedSchemaBucketsForLinking() {
-        final result = new LinkedHashSet<URI>(configuredAllowedSchemaBucketsForLinking ?: [])
-        result.addAll((allowedSchemaBucketsForLinking ?: []).collect { it instanceof URI ? (URI) it : URI.create(it.toString()) })
-        return result as List<URI>
+    List<String> getEffectiveAllowedSchemaBucketsForLinking() {
+        final result = new LinkedHashSet<String>(configuredAllowedSchemaBucketsForLinking ?: [])
+        // the runtime list holds URIs (or whatever was assigned): keep the entry as written, it may be a pattern
+        result.addAll((allowedSchemaBucketsForLinking ?: []).collect { it.toString() })
+        return result as List<String>
     }
 
     private boolean isSameBackendStorage(Path source, String storageNamespace) {
@@ -219,10 +220,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
             if (allowedForLinking) {
                 if (log.isDebugEnabled())
                     log.debug(allowedForLinking.join(",") + " is checked for source " + sourceUri)
-                return allowedForLinking.any { URI allowed ->
-                    sourceUri.scheme == allowed.scheme &&
-                            sourceUri.authority == allowed.authority
-                }
+                return LinkingWhitelist.matchesAny(allowedForLinking, sourceUri)
 
             }
 
@@ -403,7 +401,11 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
             autoCreateBranchSource = lakeFSConfig.autoCreateBranchSource ?: 'main'
             // only the configured list is rebuilt here; the list set at runtime must survive (see allowedSchemaBucketsForLinking)
             configuredAllowedSchemaBucketsForLinking =
-                    lakeFSConfig.allowedSchemaBucketsForLinking.collect { schemaBucket -> URI.create(schemaBucket.toString()) }
+                    lakeFSConfig.allowedSchemaBucketsForLinking.collect { schemaBucket -> schemaBucket.toString() }
+            if (configuredAllowedSchemaBucketsForLinking)
+                log.info("lakeFS linking is allowed from: " + configuredAllowedSchemaBucketsForLinking.join(", "))
+            if (LinkingWhitelist.allowsEverything(configuredAllowedSchemaBucketsForLinking))
+                log.warn("allowedSchemaBucketsForLinking contains '*': objects are linked from any bucket of the repository's storage backend, whether or not lakeFS can read it and however long it is kept")
             lakeFSClient = new LakeFSSDKClient(lakeFSConfig)
 
             // Check/create ref once at file system creation
