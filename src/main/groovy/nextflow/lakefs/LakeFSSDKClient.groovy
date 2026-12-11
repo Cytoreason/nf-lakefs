@@ -5,11 +5,14 @@ import io.lakefs.clients.sdk.ApiException
 import io.lakefs.clients.sdk.BranchesApi
 import io.lakefs.clients.sdk.CommitsApi
 import io.lakefs.clients.sdk.ObjectsApi
+import io.lakefs.clients.sdk.RefsApi
 import io.lakefs.clients.sdk.RepositoriesApi
+import io.lakefs.clients.sdk.model.Merge
 import io.lakefs.clients.sdk.StagingApi
 import io.lakefs.clients.sdk.TagsApi
 import io.lakefs.clients.sdk.model.BranchCreation
 import io.lakefs.clients.sdk.model.CommitCreation
+import io.lakefs.clients.sdk.model.ObjectCopyCreation
 import io.lakefs.clients.sdk.model.ObjectStats
 import io.lakefs.clients.sdk.model.ObjectStatsList
 import io.lakefs.clients.sdk.model.StagingLocation
@@ -32,6 +35,7 @@ class LakeFSSDKClient {
     TagsApi tagsApi
     CommitsApi commitsApi
     RepositoriesApi repositoriesApi
+    RefsApi refsApi
 
     LakeFSSDKClient(lakeFSConfig) {
 
@@ -51,6 +55,7 @@ class LakeFSSDKClient {
         this.tagsApi = new TagsApi(apiClient)
         this.commitsApi = new CommitsApi(apiClient)
         this.repositoriesApi = new RepositoriesApi(apiClient)
+        this.refsApi = new RefsApi(apiClient)
     }
 
     StagingLocation getStagingLocation(String repo, String ref, String objectPath, boolean presign) {
@@ -61,6 +66,16 @@ class LakeFSSDKClient {
 
     void linkPhysicalAddress(String repository, String branch, String objectPath, StagingMetadata stagingMetadata) {
         stagingApi.linkPhysicalAddress(repository, branch, objectPath, stagingMetadata).execute()
+    }
+
+    /**
+     * Server side copy of an object to a branch of the same repository (no data transfer).
+     * lakeFS refuses to link a physical address inside the repository's own storage namespace, so this
+     * is the way to copy between refs of one repository.
+     */
+    ObjectStats copyObject(String repository, String srcRef, String srcPath, String destBranch, String destPath) {
+        return objectsApi.copyObject(repository, destBranch, destPath,
+                new ObjectCopyCreation().srcPath(srcPath).srcRef(srcRef)).execute()
     }
 
     Object headObject(String repo, String ref, String objectPath) {
@@ -85,8 +100,35 @@ class LakeFSSDKClient {
             throw new UnsupportedOperationException("Directory listing not fully supported")
         } else {
             // Handle file path
-            return getObjectStats(repo, ref, objectPath, presign)
+            try {
+                return getObjectStats(repo, ref, objectPath, presign)
+            } catch (NoSuchFileException e) {
+                // lakeFS has no directories: a prefix that is not itself an object is a 404 on stat.
+                // Nextflow builds task work directories with resolve(), which never leaves a trailing
+                // slash, so a path with objects under it must still be reported as a directory.
+                if (hasObjectsUnder(repo, ref, objectPath)) {
+                    return new ObjectStats(
+                            path: objectPath,
+                            pathType: ObjectStats.PathTypeEnum.COMMON_PREFIX,
+                            mtime: 0,
+                            checksum: "",
+                            physicalAddress: ""
+                    )
+                }
+                throw e
+            }
         }
+    }
+
+    boolean hasObjectsUnder(String repo, String ref, String objectPath) {
+        def results = objectsApi.listObjects(repo, ref)
+                .prefix(objectPath + '/')
+                .delimiter('/')
+                .amount(1)
+                .userMetadata(false)
+                .execute()
+                .results
+        return results && !results.isEmpty()
     }
 
     ObjectStats getObjectStats(String repo, String ref, String objectPath, boolean presign) {
@@ -137,6 +179,37 @@ class LakeFSSDKClient {
         branchCreation.setSource(sourceBranch)
         branchesApi.createBranch(repo, branchCreation).execute()
         log.info("Created branch '$branch' from '$sourceBranch' in repository '$repo'")
+    }
+
+    /** A branch that is left out of the default branch listing: the private branch of a run. */
+    void createHiddenBranch(String repo, String branch, String sourceBranch) {
+        def branchCreation = new BranchCreation()
+        branchCreation.setName(branch)
+        branchCreation.setSource(sourceBranch)
+        branchCreation.setHidden(true)
+        branchesApi.createBranch(repo, branchCreation).execute()
+        log.info("Created hidden branch '$branch' from '$sourceBranch' in repository '$repo'")
+    }
+
+    /**
+     * Merges a reference into a branch.
+     *
+     * @return the reference of the merge commit
+     */
+    String merge(String repo, String sourceRef, String destinationBranch, String message) {
+        def result = refsApi.mergeIntoBranch(repo, sourceRef, destinationBranch).merge(new Merge().message(message)).execute()
+        log.info("Merged '$sourceRef' into branch '$destinationBranch' in repository '$repo': ${result.reference}")
+        return result.reference
+    }
+
+    /** Whether a branch has uncommitted changes. */
+    boolean hasUncommittedChanges(String repo, String branch) {
+        return !branchesApi.diffBranch(repo, branch).amount(1).execute().results.isEmpty()
+    }
+
+    /** Whether a ref has changes (committed) since it left baseRef: a three-dot diff, from their merge base. */
+    boolean hasChangesSince(String repo, String baseRef, String ref) {
+        return !refsApi.diffRefs(repo, baseRef, ref).type('three_dot').amount(1).execute().results.isEmpty()
     }
 
     void createBranchIfNotExists(String repo, String branch, String sourceBranch) {

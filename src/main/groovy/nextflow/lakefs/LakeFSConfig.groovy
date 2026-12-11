@@ -55,8 +55,12 @@ class LakeFSConfig implements ConfigScope {
     final List<String> allowedSchemaBucketsForLinking
 
     @ConfigOption
-    @Description('When enabled, automatically commit the branch backing the workflow output directory (`outputDir`/`-output-dir`) once the workflow completes successfully, using `params.lakefs_commit_message` as the commit message (default: `false`)')
+    @Description('When enabled, automatically commit the branch backing the workflow output directory (`outputDir`/`-output-dir`) once the workflow completes successfully, using `params.lakefs_commit_message` as the commit message, or a generated one; the run works on a private branch that is merged at the end (default: `false`)')
     final Boolean autoCommit
+
+    @ConfigOption
+    @Description('When enabled, automatically commit the branch backing the workflow work directory (`bucketDir`/`workDir`) once the workflow completes successfully; the run works on a private branch that is merged at the end (default: `true`)')
+    final Boolean autoCommitWorkDir
 
     LakeFSConfig() {
         this.apiUrl = null
@@ -69,6 +73,7 @@ class LakeFSConfig implements ConfigScope {
         this.connectTimeout = '30s'
         this.allowedSchemaBucketsForLinking = []
         this.autoCommit = false
+        this.autoCommitWorkDir = true
     }
 
     LakeFSConfig(Map opts, Map env = [:]) {
@@ -85,5 +90,6 @@ class LakeFSConfig implements ConfigScope {
                 raw instanceof List ? raw :
                         raw ? [raw.toString()] : []
         this.autoCommit = opts.autoCommit as Boolean ?: false
+        this.autoCommitWorkDir = opts.autoCommitWorkDir == null ? true : Boolean.parseBoolean(opts.autoCommitWorkDir.toString())
     }
 }

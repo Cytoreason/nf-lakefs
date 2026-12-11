@@ -33,6 +33,7 @@ After installation, you must configure the plugin with your lakeFS server detail
 In addition there are 2 modes of the plugin to read and write data from/to lakefs. 
 1. signed_url - The plugin requests a signed url for the file he wants to consume from lakefs, or generates a cloud provider storage signed url to use for the write request of a new file.
 2. physical_path - The plugin requests the cloud provider specific physical path (s3:// or gs:// for example) and delegates the request to the relevant nextflow plugin to process the read or write request. by that nextflow process should have the permissions to use the cloud provider specific api requests.
+   The plugin of the repository's backend (`nf-google` for `gs://`, `nf-amazon` for `s3://`) is started together with the lakeFS file system, so an offline installation must include it.
 ```groovy
 lakefs {
     apiUrl    = 'https://your-lakefs-server.example.com/api/v1'
@@ -56,8 +57,9 @@ lakefs {
 | `autoCreateBranchSource` | No | `main` | Source branch to create new branches from |
 | `readTimeout` | No | `60s` | HTTP read timeout for lakeFS API calls |
 | `connectTimeout` | No | `30s` | HTTP connect timeout for lakeFS API calls |
-| `allowedSchemaBucketsForLinking` | No | `[]` | Whitelist of cloud storage scheme+bucket prefixes (e.g. `s3://bucket`, `gs://bucket`) allowed as link sources when the source bucket differs from the repository's backing bucket. Only used with `physical_path` transfer mode. |
-| `autoCommit` | No | `false` | Automatically commit the branch backing the workflow output directory once the workflow completes successfully. See [Committing Changes](#committing-changes). |
+| `allowedSchemaBucketsForLinking` | No | `[]` | Whitelist of cloud storage scheme+bucket entries (e.g. `s3://bucket`, `gs://bucket`; bucket name patterns such as `gs://*-public-*` or `*` for any are accepted, see below) allowed as link sources when the source bucket differs from the repository's backing bucket. Only used with `physical_path` transfer mode. |
+| `autoCommit` | No | `false` | Automatically commit the branch backing the workflow output directory once the workflow completes successfully; the run works on a private branch that is merged at the end. See [Committing Changes](#committing-changes). |
+| `autoCommitWorkDir` | No | `true` | The same for the branch backing the work directory (`bucketDir` / `workDir`), when it is a `lakefs://` path. |
 ### Auto-Create Branch
 
 When `autoCreateBranch` is enabled, the plugin will automatically create a new branch if it doesn't exist when you attempt to write to it. This is useful for workflows that dynamically create output branches.
@@ -74,16 +76,16 @@ lakefs {
 
 With this configuration, writing to `lakefs://my-repo/new-branch/file.txt` will automatically create `new-branch` from `main` if it doesn't already exist.
 
-### allowedSchemaBucketForLinking
+### allowedSchemaBucketsForLinking
 
 When using `java.nio.file.Files.createLink()` or when using Link mode on publishing, the plugin may need to determine whether two paths refer to the same underlying cloud storage backend .
 
-The `allowedSchemaBucketForLinking` option allows you to explicitly whitelist cloud storage **scheme + bucket** combinations that are allowed to be treated as equivalent backends for linking as source for a target repository which has a namespace defined with different backed storage.
+The `allowedSchemaBucketsForLinking` option allows you to explicitly whitelist cloud storage **scheme + bucket** combinations that are allowed to be treated as equivalent backends for linking as source for a target repository which has a namespace defined with different backed storage.
 
 As an example you might have a repo lakefs://repo1 which has a namespace defined for gs://bucket-back so you can link files to this repo from ; 'gs://bucket1' and 'gs://bucket2' by setting :  
 ```groovy
 lakefs {
-    allowedSchemaBucketForLinking = [
+    allowedSchemaBucketsForLinking = [
             'gs://bucket1',
             'gs://bucket2'
     ]
@@ -93,12 +95,35 @@ lakefs {
 The same applies to S3-backed repos:
 ```groovy
 lakefs {
-    allowedSchemaBucketForLinking = [
+    allowedSchemaBucketsForLinking = [
             's3://bucket1',
             's3://bucket2'
     ]
 }
 ```
+
+#### Patterns
+
+An entry can also be a pattern for the bucket name, with `*` for any characters and `?` for exactly one; everything else is literal:
+
+| Entry | Allows linking from |
+|---|---|
+| `gs://bucket1` | exactly that bucket (as before) |
+| `gs://*-public-*` | every GCS bucket whose name contains `-public-` |
+| `s3://*` | every S3 bucket |
+| `*` | every bucket of the repository's storage backend |
+
+```groovy
+lakefs {
+    allowedSchemaBucketsForLinking = ['gs://bucket1', 'gs://*-public-*']
+}
+```
+
+Notes:
+- The scheme must still match the repository's storage backend, whatever the entry says: a `gs://` object is never linked into an S3-backed repository.
+- Objects inside the repository's own storage namespace are never linked (lakeFS only accepts those with a signature it issued); they are copied.
+- lakeFS does not read the object when it is linked, so a link to a bucket it has no access to only fails when someone reads it. A linked object also lives only as long as its source does. A bare `*` therefore leaves that decision to whoever sets it, and the plugin logs a warning when it is used.
+- The list can also be assigned at runtime to the provider's `allowedSchemaBucketsForLinking` property; it accepts the same entries and is combined with the configured list.
 
 When using `physical_path` with an S3-backed lakeFS repository, also configure your AWS credentials in `nextflow.config`:
 ```groovy
@@ -166,13 +191,41 @@ lakefs {
 outputDir = 'lakefs://my-repo/output-branch/path/to/'
 ```
 
-The commit message is always taken from `params.lakefs_commit_message`, since — unlike the lakeFS connection settings above — it's specific to a single run rather than the environment, and so is naturally passed as a pipeline param on the command line rather than hardcoded in `nextflow.config`:
+The work directory (`bucketDir`, or `workDir`) is switched separately, with `lakefs.autoCommitWorkDir`, and that one is **on by default**: a `lakefs://` work directory is committed at the end of a successful run unless you set `autoCommitWorkDir = false`. If both directories are on the same branch, the branch is committed when either option is on (a branch is committed as a whole).
+
+| | `autoCommit` (default `false`) | `autoCommitWorkDir` (default `true`) |
+|---|---|---|
+| Commits | the branch of `outputDir` | the branch of `bucketDir` / `workDir` |
+
+The commit message is `params.lakefs_commit_message` when it is given, since — unlike the lakeFS connection settings above — it's specific to a single run rather than the environment:
 
 ```shell
 nextflow run main.nf --lakefs_commit_message "my commit message"
 ```
 
-If `params.lakefs_commit_message` isn't provided, the plugin logs a warning as soon as the run starts, then a clear error once the workflow finishes, and no commit is attempted. If the workflow doesn't complete successfully, or the output directory isn't a `lakefs://` path, no commit is attempted either.
+Without it the plugin generates one from the run: `Nextflow run '<run name>' of <pipeline>@<revision> (session <session id>)`.
+
+If the workflow doesn't complete successfully, or the directory isn't a `lakefs://` path, no commit is attempted.
+
+#### A `lakefs://` work directory
+
+A `lakefs://` work directory (`-work-dir`, or `bucketDir` with an executor that supports it) is used by the tasks Nextflow runs itself: `exec:` processes, and the files it stages and publishes. Nextflow's local executor refuses a work directory that is not a POSIX file system, so a script (`script:`/`shell:`) process cannot use a `lakefs://` work directory with it. Task inputs that are `lakefs://` paths are cached for `-resume` like any other path.
+
+#### Run branches: several runs on one branch
+
+Runs that share a branch and commit it would interfere: a lakeFS commit takes everything on the branch (also what another run has only half written), concurrent commits on one branch collide, and lakeFS refuses to merge into a branch with uncommitted changes. So a run that commits a directory (`autoCommit`, `autoCommitWorkDir`) does not write to the branch you named:
+
+1. When the run starts, the plugin creates a hidden branch `nf-<session id>-<branch>` from the branch of each directory it commits (one branch if they are the same).
+2. During the run everything written to those `lakefs://` paths lands on the run branch. The paths the pipeline sees do not change: same URI, same branch name.
+3. When the workflow succeeds, the run branch is committed, merged into the branch you named, and deleted.
+4. When the workflow fails, the run branch is kept. A run resumed with the same session id (`-resume <session id>`) finds it and continues on it. A failed run that wrote nothing on its run branch (no uncommitted changes and no commits of its own, as when the script does not compile or the executor refuses the work directory) has nothing to resume: its run branch is deleted.
+5. The run branch is hidden (it does not show in the list of branches). When a run branch is kept because its commit or merge failed, the plugin also creates a visible branch `nf-<session id>-<branch>-failed` at the same commit, and names it in the error. lakeFS cannot change the flag of an existing branch, so the hidden branch stays, which is what a resumed run looks for. When a later run of the same session merges, the visible branch is deleted. To list hidden branches yourself, ask the lakeFS API for `show_hidden=true`.
+
+Consequences:
+- Until the merge, the branch you named does not have the output of the run. Anything that reads that branch by name from outside the plugin during the run (another tool, a task using its own lakeFS client) sees the old content. If your pipeline needs that for a directory, switch its option off and commit yourself.
+- For a directory whose option is off nothing of this applies: paths are written directly to the branch they name. Several runs can write to one uncommitted branch safely; they should not both commit it.
+- Do not mix the two on one branch: a run that writes directly leaves the branch with uncommitted changes, and the merge of a committing run into it is refused (it is retried a few times, then the run branch is kept and an error is logged).
+- If two runs write different content to the same path, the merge of the second one reports a conflict; its run branch is kept so nothing is lost.
 
 ### Committing manually
 
@@ -186,7 +239,7 @@ workflow.onComplete {
 }
 ```
 
-`path` can be any `lakefs://<repo>/<branch>/...` URI on the branch you want to commit; only the repository and branch components are used. `lakefsCommit` returns the created commit ID.
+`path` can be any `lakefs://<repo>/<branch>/...` URI on the branch you want to commit; only the repository and branch components are used. `lakefsCommit` returns the created commit ID. When the branch has a run branch (see above), `lakefsCommit` finishes it: commit, merge and delete, returning the reference of the merge.
 
 ## Support & contributions
 

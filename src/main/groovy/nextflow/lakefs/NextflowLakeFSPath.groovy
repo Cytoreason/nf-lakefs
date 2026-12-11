@@ -24,7 +24,18 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
 
     NextflowLakeFSFileSystemProvider.LakeFSFileAttributes cachedAttributes
 
+    /**
+     * True for the pieces returned by subpath()/getName(int). Every other path is a full repository path (always
+     * absolute here); without this flag resolve() could not tell "97/0f45" (a piece to append) from a full path.
+     */
+    final boolean relative
+
     NextflowLakeFSPath(NextflowLakeFSFileSystem lakeFSFileSystem, String objectPath) {
+        this(lakeFSFileSystem, objectPath, false)
+    }
+
+    NextflowLakeFSPath(NextflowLakeFSFileSystem lakeFSFileSystem, String objectPath, boolean relative) {
+        this.relative = relative
         this.lakeFSFileSystem = lakeFSFileSystem
         def normalized = objectPath
                 .replaceAll(/\/+/, "/")   // collapse multiple slashes
@@ -40,6 +51,11 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
         lakeFSFileSystem.ref
     }
 
+    /** The branch the lakeFS calls for this path go to: the run branch when there is one, else {@link #ref()}. */
+    String apiRef() {
+        lakeFSFileSystem.apiRef()
+    }
+
     @Override
     FileSystem getFileSystem() {
         return lakeFSFileSystem
@@ -47,7 +63,7 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
 
     @Override
     boolean isAbsolute() {
-        return true
+        return !relative
     }
 
     @Override
@@ -80,11 +96,17 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
             return null
         }
 
-        final lastSlash = objectPath.lastIndexOf('/')
+        // The parent keeps its trailing slash: it is a directory, and in lakeFS "foo" (an object) and "foo/" (a
+        // directory) can both exist, so the slash is what tells them apart.
+        // But the path we start from may itself end with a slash ("a/b/"): strip it before going up, otherwise
+        // the parent of "a/b/" is "a/b/" again and every further .parent returns the same directory
+        // (pipelines deriving metadata from f.parent.parent.name got the wrong segment).
+        final trimmed = objectPath.endsWith('/') ? objectPath.substring(0, objectPath.length() - 1) : objectPath
+        final lastSlash = trimmed.lastIndexOf('/')
         if (lastSlash == -1) {
             return new NextflowLakeFSPath(lakeFSFileSystem, "")
         } else {
-            return new NextflowLakeFSPath(lakeFSFileSystem, objectPath.substring(0, lastSlash + 1))
+            return new NextflowLakeFSPath(lakeFSFileSystem, trimmed.substring(0, lastSlash + 1))
         }
     }
 
@@ -94,14 +116,10 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
             return 0
         }
 
-        int count = 1
-        for (int i = 0; i < objectPath.length(); i++) {
-            if (objectPath.charAt(i) == ('/' as char)) {
-                count++
-            }
-        }
-
-        return count
+        // Same segmentation as getName()/subpath(): a trailing slash (a directory marker) is not a name.
+        // Counting it made every directory one level deeper than its files, so Nextflow's directory walk
+        // (FileHelper.visitFiles compares nameCount to the glob depth) skipped whole subtrees.
+        return objectPath.split("/").length
     }
 
     @Override
@@ -119,7 +137,7 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
             throw new IllegalArgumentException("Index " + index + " is out of bounds")
         }
 
-        return new NextflowLakeFSPath(lakeFSFileSystem, parts[index])
+        return new NextflowLakeFSPath(lakeFSFileSystem, parts[index], true)
     }
 
     @Override
@@ -145,7 +163,7 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
             subpath.append(parts[i])
         }
 
-        return new NextflowLakeFSPath(lakeFSFileSystem, subpath.toString())
+        return new NextflowLakeFSPath(lakeFSFileSystem, subpath.toString(), true)
     }
 
     @Override
@@ -295,25 +313,24 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
             return new NextflowLakeFSPath(lakeFSFileSystem, otherPath.objectPath)
         }
 
-        if (!otherPath.objectPath.startsWith(objectPath)) {
+        // "a/b" is a parent of "a/b/c" but not of "a/bc/d"
+        if (!otherPath.objectPath.startsWith(objectPath) ||
+                !(objectPath.endsWith('/') || otherPath.objectPath.startsWith(objectPath + '/'))) {
             throw new IllegalArgumentException("Cannot relativize paths that don't have hierarchical relationship ${otherPath.objectPath} ${objectPath}")
         }
 
-        String relativePath = otherPath.objectPath.substring(objectPath.length())
+        // A relative path never starts with a slash. A leading one made targetDir.resolve(relative) mean
+        // "absolute within the ref" and drop the whole target prefix (Nextflow's PublishOp does exactly that).
+        String relativePath = otherPath.objectPath.substring(objectPath.length()).replaceFirst(/^\/+/, '')
         return Paths.get(relativePath)
     }
 
     @Override
     URI toUri() {
-//        String encodedRef = ref ? URLEncoder.encode(ref, 'UTF-8') : ""
-        String encodedPath = objectPath ? URLEncoder.encode(objectPath, 'UTF-8').replace('%2F', '/') : ""
-
-        String path = ""
-        if (encodedPath) {
-            path += encodedPath
-        }
-
-        return new URI("${fileSystem.provider().getScheme()}://${repository()}/${ref()}/${path}")
+        // The multi-argument URI constructor quotes only what is illegal in a path (space, '%', ...) and leaves
+        // '=', '+', ',' etc. alone, so the result parses back to the same key (see NextflowLakeFSPathFactory.create).
+        // URLEncoder is a form encoder (space -> '+', '=' -> '%3D') and did not round trip.
+        return new URI(fileSystem.provider().getScheme(), repository(), "/${ref()}/${objectPath ?: ''}".toString(), null, null)
     }
 
     @Override

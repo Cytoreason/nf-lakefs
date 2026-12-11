@@ -3,7 +3,7 @@ plugins {
     id 'jacoco'
 }
 
-version = '0.7.0'
+version = '0.8.0'
 
 
 configurations.configureEach {
@@ -49,7 +49,8 @@ nextflowPlugin {
             'nextflow.lakefs.NextflowLakeFSPathFactory',
             'nextflow.lakefs.LakeFSConfig',
             'nextflow.lakefs.LakeFSExtension',
-            'nextflow.lakefs.LakeFSObserverFactory'
+            'nextflow.lakefs.LakeFSObserverFactory',
+            'nextflow.lakefs.LakeFSPathSerializer'
     ]
 
 //    publishing {
@@ -95,4 +96,7 @@ test {
     // physical_path links back. Honours an explicit override if already provided.
     systemProperty('aws.requestChecksumCalculation',
             System.getProperty('aws.requestChecksumCalculation') ?: 'when_required')
+    // Nextflow's glob support (nextflow.file.Globs) reflects into sun.nio.fs; the Nextflow launcher opens
+    // it at runtime, the bare test JVM does not.
+    jvmArgs '--add-opens=java.base/sun.nio.fs=ALL-UNNAMED'
 }

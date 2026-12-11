@@ -1,5 +1,6 @@
 package nextflow.lakefs
 
+import io.lakefs.clients.sdk.ApiException
 import com.google.common.base.Preconditions
 import groovy.transform.CompileStatic
 import io.lakefs.clients.sdk.model.ObjectStats
@@ -10,6 +11,7 @@ import nextflow.file.CopyMoveHelper
 import nextflow.file.CopyOptions
 import nextflow.file.FileHelper
 import nextflow.file.FileSystemTransferAware
+import nextflow.plugin.Plugins
 import org.eclipse.jgit.errors.NotSupportedException
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -60,7 +62,15 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
     TransferMode transferMode
     boolean autoCreateBranch = false
     String autoCreateBranchSource = 'main'
+    /**
+     * Storage locations (scheme + bucket) that lakeFS objects may be linked from, set at runtime by whoever knows
+     * which storage is safe. It is never touched when a file system is created, so it survives the pipeline
+     * using other repositories or refs. Combined with the configured list, see
+     * {@link #getEffectiveAllowedSchemaBucketsForLinking()}.
+     */
     List<URI> allowedSchemaBucketsForLinking = []
+    /** The same, from the {@code lakefs.allowedSchemaBucketsForLinking} configuration; rebuilt on every file system creation. */
+    private volatile List<String> configuredAllowedSchemaBucketsForLinking = []
     private final Map<String, String> repoStorageNamespaceCache = new ConcurrentHashMap<>()
 
     @Override
@@ -80,7 +90,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         final NextflowLakeFSPath lakeFSPath = (NextflowLakeFSPath) remoteFile
 
         lakeFSClient
-                .listObjects(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath, transferMode.presign)
+                .listObjects(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath, transferMode.presign)
                 .getResults()
                 .forEach {
                     log.debug(it.toString())
@@ -120,15 +130,22 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                         log.debug("******** linking physical " + source + " to " + lakeFSTarget)
                     def sourceStagingLocation = new StagingLocation()
                     sourceStagingLocation.physicalAddress = source.toUri().toASCIIString()
-                    linkLakeFSToBackendFile(source, lakeFSTarget, sourceStagingLocation)
-                    return
+                    try {
+                        linkLakeFSToBackendFile(source, lakeFSTarget, sourceStagingLocation)
+                        return
+                    } catch (ApiException e) {
+                        // lakeFS refuses some addresses (e.g. inside the repository's own storage namespace they need
+                        // a signature): that is not an error, the data is copied instead
+                        if (log.isDebugEnabled())
+                            log.debug("******** link of " + source + " to " + lakeFSTarget + " rejected by lakeFS (HTTP " + e.code + "): " + e.responseBody + ". falling back to copy...")
+                    }
                 } else {
                     if (log.isDebugEnabled())
                         log.debug("******** cant link " + source + " to " + lakeFSTarget + " for backend storage " + targetRepoStorageNamespace + ". falling back to copy...")
                 }
             }
             // Generate a new backend staging location to upload the target to
-            def targetStagingLocation = lakeFSClient.getStagingLocation(lakeFSTarget.repository(), lakeFSTarget.ref(), lakeFSTarget.objectPath, transferMode.presign)
+            def targetStagingLocation = lakeFSClient.getStagingLocation(lakeFSTarget.repository(), lakeFSTarget.apiRef(), lakeFSTarget.objectPath, transferMode.presign)
             if (log.isDebugEnabled())
                 log.debug("******** staging " + lakeFSTarget + " to " + targetStagingLocation.physicalAddress.toString())
             switch (transferMode) {
@@ -166,16 +183,61 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         }
     }
 
+    /** The plugin that reads and writes each backend in physical_path mode. */
+    static final Map<String, String> BACKEND_PLUGINS = [gs: 'nf-google', s3: 'nf-amazon'].asImmutable()
+
+    /** Starts a plugin; replaced in tests. */
+    protected Closure pluginStarter = { String id -> Plugins.startIfMissing(id) }
+
+    /**
+     * In physical_path mode, starts the plugin of the repository's backend (nf-google, nf-amazon) now, not at
+     * the first transfer. Nextflow builds its list of serializers once, from the plugins started at that moment,
+     * and numbers the classes in that order: when the backend plugin started at the first transfer, the task
+     * cache written by one run could not be read by the next.
+     */
+    protected void startBackendPlugin(String repository) {
+        if (transferMode != TransferMode.physicalPath)
+            return
+        try {
+            final String scheme = URI.create(getRepositoryStorageNamespace(repository)).scheme?.toLowerCase()
+            final String plugin = BACKEND_PLUGINS.get(scheme)
+            if (plugin) {
+                log.debug("Starting the plugin '$plugin' for the $scheme:// backend of lakeFS repository '$repository'")
+                pluginStarter.call(plugin)
+            }
+        }
+        catch (Exception e) {
+            log.debug("Could not start the backend plugin of lakeFS repository '$repository': ${e.message}")
+        }
+    }
+
     private String getRepositoryStorageNamespace(String repository) {
         return repoStorageNamespaceCache.computeIfAbsent(repository, { repo ->
             lakeFSClient.getRepositoryStorageNamespace(repo)
         })
     }
 
+    /** The configured whitelist plus the one set at runtime, without duplicates. */
+    List<String> getEffectiveAllowedSchemaBucketsForLinking() {
+        final result = new LinkedHashSet<String>(configuredAllowedSchemaBucketsForLinking ?: [])
+        // the runtime list holds URIs (or whatever was assigned): keep the entry as written, it may be a pattern
+        result.addAll((allowedSchemaBucketsForLinking ?: []).collect { it.toString() })
+        return result as List<String>
+    }
+
     private boolean isSameBackendStorage(Path source, String storageNamespace) {
         try {
+            return isSameBackendStorage(source.toUriString(), storageNamespace)
+        }
+        catch (Throwable t) {
+            return false
+        }
+    }
+
+    private boolean isSameBackendStorage(String sourceUriString, String storageNamespace) {
+        try {
 //            on S3 path toUri gives you 3 slashes therefore no authority
-            URI sourceUri = URI.create(source.toUriString())
+            URI sourceUri = URI.create(sourceUriString)
             URI storageUri = URI.create(storageNamespace)
 
             // must match scheme
@@ -183,13 +245,11 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                 return false
 
             // explicit whitelist always wins
-            if (allowedSchemaBucketsForLinking) {
+            final allowedForLinking = getEffectiveAllowedSchemaBucketsForLinking()
+            if (allowedForLinking) {
                 if (log.isDebugEnabled())
-                    log.debug(allowedSchemaBucketsForLinking.join(",") + " is checked for source " + sourceUri)
-                return allowedSchemaBucketsForLinking.any { URI allowed ->
-                    sourceUri.scheme == allowed.scheme &&
-                            sourceUri.authority == allowed.authority
-                }
+                    log.debug(allowedForLinking.join(",") + " is checked for source " + sourceUri)
+                return LinkingWhitelist.matchesAny(allowedForLinking, sourceUri)
 
             }
 
@@ -216,14 +276,14 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         tags = tags.collectEntries { k, v -> [(k.toString()): v.toString()] // needed to convert from GString type to string
         }
         if (log.isTraceEnabled())
-            log.trace("tags " + lakeFSTarget.repository() + " " + lakeFSTarget.ref() + " " + lakeFSTarget.objectPath + " " + tags)
+            log.trace("tags " + lakeFSTarget.repository() + " " + lakeFSTarget.apiRef() + " " + lakeFSTarget.objectPath + " " + tags)
 
         def stagingMetadata = new StagingMetadata()
         stagingMetadata.setUserMetadata(tags)
         stagingMetadata.setStaging(stagingLocation)
         stagingMetadata.setChecksum(objectProperties.checksum as String)
         stagingMetadata.setSizeBytes(objectProperties.size)
-        def objectStats = lakeFSClient.linkPhysicalAddress(lakeFSTarget.repository(), lakeFSTarget.ref(), lakeFSTarget.objectPath,
+        def objectStats = lakeFSClient.linkPhysicalAddress(lakeFSTarget.repository(), lakeFSTarget.apiRef(), lakeFSTarget.objectPath,
                 stagingMetadata)
         log.trace(objectStats)
     }
@@ -334,7 +394,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
             //  because the lakefs backend storage fails when used as staged backend
             def lakefsSource = (NextflowLakeFSPath) existingSource
             final sourceRepo = lakefsSource.repository()
-            final sourceRef = lakefsSource.ref()
+            final sourceRef = lakefsSource.apiRef()
             final sourcePath = lakefsSource.objectPath
             def sourceObjectStats = lakeFSClient.getPathStats(sourceRepo, sourceRef, sourcePath, false)
             sourcePhysicalPath = FileHelper.asPath(sourceObjectStats.physicalAddress)
@@ -368,12 +428,19 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
             transferMode = TransferMode.fromString(lakeFSConfig.transferMode, TransferMode.signedURL)
             autoCreateBranch = lakeFSConfig.autoCreateBranch ?: false
             autoCreateBranchSource = lakeFSConfig.autoCreateBranchSource ?: 'main'
-            allowedSchemaBucketsForLinking =
-                    lakeFSConfig.allowedSchemaBucketsForLinking.collect { schemaBucket -> URI.create(schemaBucket.toString()) }
+            // only the configured list is rebuilt here; the list set at runtime must survive (see allowedSchemaBucketsForLinking)
+            configuredAllowedSchemaBucketsForLinking =
+                    lakeFSConfig.allowedSchemaBucketsForLinking.collect { schemaBucket -> schemaBucket.toString() }
+            if (configuredAllowedSchemaBucketsForLinking)
+                log.info("lakeFS linking is allowed from: " + configuredAllowedSchemaBucketsForLinking.join(", "))
+            if (LinkingWhitelist.allowsEverything(configuredAllowedSchemaBucketsForLinking))
+                log.warn("allowedSchemaBucketsForLinking contains '*': objects are linked from any bucket of the repository's storage backend, whether or not lakeFS can read it and however long it is kept")
             lakeFSClient = new LakeFSSDKClient(lakeFSConfig)
 
             // Check/create ref once at file system creation
             ensureRefExists(repoAndRef.repository, repoAndRef.ref)
+
+            startBackendPlugin(repoAndRef.repository)
 
             fs = new NextflowLakeFSFileSystem(this, uri, repoAndRef.repository, repoAndRef.ref)
             fileSystems.put(fileSystemKey, fs)
@@ -490,7 +557,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         final NextflowLakeFSPath lakeFSPath = (NextflowLakeFSPath) path
         lakeFSPath.setCachedAttributes(null)
         if (options.contains(StandardOpenOption.WRITE) || options.contains(StandardOpenOption.CREATE) || options.contains(StandardOpenOption.CREATE_NEW) || options.contains(StandardOpenOption.APPEND)) {
-            def stagingLocation = lakeFSClient.getStagingLocation(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath, transferMode.presign)
+            def stagingLocation = lakeFSClient.getStagingLocation(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath, transferMode.presign)
 
             switch (transferMode) {
                 case TransferMode.signedURL:
@@ -502,7 +569,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                 default: throw new RuntimeException("only signed url and physical path are supported")
             }
         } else {
-            def stats = lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath, transferMode.presign)
+            def stats = lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath, transferMode.presign)
             def physicalPath = FileHelper.asPath(stats.physicalAddress)
             return physicalPath.getFileSystem().provider().newByteChannel(physicalPath, options, attrs)
         }
@@ -511,8 +578,13 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
     @Override
     DirectoryStream<Path> newDirectoryStream(Path dir, DirectoryStream.Filter<? super Path> filter) throws IOException {
         final NextflowLakeFSPath lakeFSPath = (NextflowLakeFSPath) dir
+        // List the children of the directory. A bare prefix with a '/' delimiter returns the prefix itself
+        // as a single common prefix ("dir/"), not what is under it, so ask for "dir/".
+        final String prefix = lakeFSPath.objectPath.isEmpty() || lakeFSPath.objectPath.endsWith('/')
+                ? lakeFSPath.objectPath
+                : lakeFSPath.objectPath + '/'
         Iterator<NextflowLakeFSPath> lakeFSPathStream = lakeFSClient
-                .listObjects(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+                .listObjects(lakeFSPath.repository(), lakeFSPath.apiRef(), prefix)
                 .getResults()
                 .stream()
                 .map(objectSummary -> {
@@ -544,7 +616,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
     @Override
     void delete(Path path) {
         final lakeFSPath = (NextflowLakeFSPath) path
-        lakeFSClient.deleteObject(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+        lakeFSClient.deleteObject(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath)
 // todo ron >> not handling directory delete yet
 //        final repository = (((LakeFSFileSystem)) lakeFSPath.fileSystem).repository
 //        final ref = lakeFSPath.ref
@@ -568,10 +640,12 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         if (source instanceof NextflowLakeFSPath) {
             def lakefsSource = (NextflowLakeFSPath) source
             final sourceRepo = lakefsSource.repository()
-            final sourceRef = lakefsSource.ref()
+            final sourceRef = lakefsSource.apiRef()
             final sourcePath = lakefsSource.objectPath
             if (isDirectory(source)) {
                 upload(source, target, options)
+            } else if (target instanceof NextflowLakeFSPath) {
+                copyObject(lakefsSource, (NextflowLakeFSPath) target, options)
             } else {
                 def sourceObjectStats = lakeFSClient.getPathStats(sourceRepo, sourceRef, sourcePath, transferMode.presign)
                 def sourcePhysicalPath = FileHelper.asPath(sourceObjectStats.physicalAddress)
@@ -580,12 +654,60 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
 
                 upload(sourcePhysicalPath, target, options)
             }
-        }
-        if (target instanceof NextflowLakeFSPath) {
+        } else if (target instanceof NextflowLakeFSPath) {
             upload(source, target, options)
         }
     }
 
+    /**
+     * Copy one lakeFS object to another lakeFS path. Link first: when the source object points at storage outside
+     * the target repository's own namespace (for example a task output linked from the executor's bucket) the target
+     * just references the same data, which is then stored once. If the link is not possible (the storage is not
+     * allowed for linking, a presigned address, an address inside the target namespace that lakeFS only accepts when
+     * signed) or lakeFS rejects it, fall back to a copy: lakeFS's server side copy within one repository, the data
+     * through the source's physical address between repositories.
+     * (Replacing the link by a copy altogether would store every published output twice.)
+     */
+    private void copyObject(NextflowLakeFSPath source, NextflowLakeFSPath target, CopyOption... options) {
+        def stats = lakeFSClient.getPathStats(source.repository(), source.apiRef(), source.objectPath, transferMode.presign)
+        final String address = stats?.physicalAddress
+        target.setCachedAttributes(null) // this is about to change
+
+        if (address && stats.checksum && CopyOptions.parse(options).followLinks()) {
+            final String targetNamespace = getRepositoryStorageNamespace(target.repository())
+            if (!isInsideNamespace(address, targetNamespace) && isSameBackendStorage(address, targetNamespace)) {
+                try {
+                    if (log.isDebugEnabled())
+                        log.debug("******** linking physical " + address + " to " + target)
+                    def staging = new StagingLocation()
+                    staging.physicalAddress = address
+                    // the checksum and size are the ones lakeFS already has for the source: nothing to read from the backend
+                    linkLakeFSToBackendFileWithMetadata([checksum: stats.checksum, size: stats.sizeBytes], target, staging)
+                    return
+                } catch (ApiException e) {
+                    if (log.isDebugEnabled())
+                        log.debug("******** link of " + address + " to " + target + " rejected by lakeFS (HTTP " + e.code + "): " + e.responseBody + ". falling back to copy...")
+                }
+            }
+        }
+
+        if (source.repository() == target.repository()) {
+            if (log.isDebugEnabled())
+                log.debug("copying " + source + " to " + target + " with the lakeFS copy api")
+            lakeFSClient.copyObject(source.repository(), source.apiRef(), source.objectPath, target.apiRef(), target.objectPath)
+        } else {
+            if (log.isDebugEnabled())
+                log.debug("copying file " + address + " in " + target)
+            upload(FileHelper.asPath(address), target, options)
+        }
+    }
+
+    /** An address under the storage namespace of a repository can only be linked with a signature issued by lakeFS. */
+    private static boolean isInsideNamespace(String address, String storageNamespace) {
+        if (!storageNamespace) return false
+        final String ns = storageNamespace.endsWith('/') ? storageNamespace : storageNamespace + '/'
+        return address.startsWith(ns)
+    }
 
     @Override
     void move(Path source, Path target, CopyOption... options) {
@@ -714,7 +836,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
     private LakeFSFileAttributes readAttr0(NextflowLakeFSPath lakeFSPath) throws IOException {
         def cachedAttributes = lakeFSPath.getCachedAttributes()
         if (cachedAttributes) return cachedAttributes
-        ObjectStats objectSummary = lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+        ObjectStats objectSummary = lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath)
 
         // parse the data to BasicFileAttributes.
         FileTime lastModifiedTime = FileTime.from(objectSummary.getMtime(), TimeUnit.MILLISECONDS)
@@ -752,9 +874,17 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
             NextflowLakeFSPath lakeFSPath = (NextflowLakeFSPath) path
             try {
                 if (lakeFSPath.objectPath.isEmpty() || lakeFSPath.objectPath.endsWith("/")) {
-                    lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+                    lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath)
                 } else {
-                    lakeFSClient.headObject(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+                    try {
+                        lakeFSClient.headObject(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath)
+                    } catch (ApiException e) {
+                        // lakeFS has no directories: a prefix that is not itself an object is a 404.
+                        // A path with objects under it (e.g. a directory output) still exists.
+                        if (e.code != 404)
+                            return false
+                        return lakeFSClient.hasObjectsUnder(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath)
+                    }
                 }
                 return true
             } catch (Exception ignore) {
