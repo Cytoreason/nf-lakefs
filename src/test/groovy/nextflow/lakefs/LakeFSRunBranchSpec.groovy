@@ -349,6 +349,89 @@ class LakeFSRunBranchSpec extends Specification {
         fs.hasRunBranch()
     }
 
+    // ---- a failed run that wrote nothing does not leave its run branch behind ----
+
+    def 'a run branch with nothing of its own is deleted when the run failed'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+        client.branchExists('repo', RUN) >> true
+        fs.beginRunBranch(SESSION)
+
+        when:
+        def deleted = fs.discardRunBranchIfEmpty()
+
+        then:
+        1 * client.hasUncommittedChanges('repo', RUN) >> false
+        1 * client.hasChangesSince('repo', 'work', RUN) >> false
+        1 * client.deleteBranch('repo', RUN)
+        deleted
+        !fs.hasRunBranch()
+        fs.apiRef() == 'work'
+    }
+
+    def 'a run branch with uncommitted work is kept'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+        client.branchExists('repo', RUN) >> true
+        fs.beginRunBranch(SESSION)
+
+        when:
+        def deleted = fs.discardRunBranchIfEmpty()
+
+        then:
+        1 * client.hasUncommittedChanges('repo', RUN) >> true
+        0 * client.deleteBranch(*_)
+        !deleted
+        fs.hasRunBranch()
+    }
+
+    def 'a run branch with commits of its own (an earlier attempt) is kept'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+        client.branchExists('repo', RUN) >> true
+        fs.beginRunBranch(SESSION)
+
+        when:
+        def deleted = fs.discardRunBranchIfEmpty()
+
+        then:
+        1 * client.hasUncommittedChanges('repo', RUN) >> false
+        1 * client.hasChangesSince('repo', 'work', RUN) >> true
+        0 * client.deleteBranch(*_)
+        !deleted
+        fs.hasRunBranch()
+    }
+
+    def 'a run branch is kept when it cannot be checked'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+        client.branchExists('repo', RUN) >> true
+        fs.beginRunBranch(SESSION)
+
+        when:
+        def deleted = fs.discardRunBranchIfEmpty()
+
+        then:
+        1 * client.hasUncommittedChanges('repo', RUN) >> { throw new ApiException(500, 'boom') }
+        0 * client.deleteBranch(*_)
+        !deleted
+        fs.hasRunBranch()
+        noExceptionThrown()
+    }
+
+    def 'without a run branch there is nothing to discard'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+
+        expect:
+        !fs.discardRunBranchIfEmpty()
+    }
+
     // ---- the provider sends its lakeFS calls to the run branch ----
 
     private ObjectStats stats(String path) {

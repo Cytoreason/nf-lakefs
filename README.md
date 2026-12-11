@@ -33,6 +33,7 @@ After installation, you must configure the plugin with your lakeFS server detail
 In addition there are 2 modes of the plugin to read and write data from/to lakefs. 
 1. signed_url - The plugin requests a signed url for the file he wants to consume from lakefs, or generates a cloud provider storage signed url to use for the write request of a new file.
 2. physical_path - The plugin requests the cloud provider specific physical path (s3:// or gs:// for example) and delegates the request to the relevant nextflow plugin to process the read or write request. by that nextflow process should have the permissions to use the cloud provider specific api requests.
+   The plugin of the repository's backend (`nf-google` for `gs://`, `nf-amazon` for `s3://`) is started together with the lakeFS file system, so an offline installation must include it.
 ```groovy
 lakefs {
     apiUrl    = 'https://your-lakefs-server.example.com/api/v1'
@@ -206,6 +207,10 @@ Without it the plugin generates one from the run: `Nextflow run '<run name>' of 
 
 If the workflow doesn't complete successfully, or the directory isn't a `lakefs://` path, no commit is attempted.
 
+#### A `lakefs://` work directory
+
+A `lakefs://` work directory (`-work-dir`, or `bucketDir` with an executor that supports it) is used by the tasks Nextflow runs itself: `exec:` processes, and the files it stages and publishes. Nextflow's local executor refuses a work directory that is not a POSIX file system, so a script (`script:`/`shell:`) process cannot use a `lakefs://` work directory with it. Task inputs that are `lakefs://` paths are cached for `-resume` like any other path.
+
 #### Run branches: several runs on one branch
 
 Runs that share a branch and commit it would interfere: a lakeFS commit takes everything on the branch (also what another run has only half written), concurrent commits on one branch collide, and lakeFS refuses to merge into a branch with uncommitted changes. So a run that commits a directory (`autoCommit`, `autoCommitWorkDir`) does not write to the branch you named:
@@ -213,7 +218,7 @@ Runs that share a branch and commit it would interfere: a lakeFS commit takes ev
 1. When the run starts, the plugin creates a hidden branch `nf-<session id>-<branch>` from the branch of each directory it commits (one branch if they are the same).
 2. During the run everything written to those `lakefs://` paths lands on the run branch. The paths the pipeline sees do not change: same URI, same branch name.
 3. When the workflow succeeds, the run branch is committed, merged into the branch you named, and deleted.
-4. When the workflow fails, the run branch is kept. A run resumed with the same session id (`-resume <session id>`) finds it and continues on it.
+4. When the workflow fails, the run branch is kept. A run resumed with the same session id (`-resume <session id>`) finds it and continues on it. A failed run that wrote nothing on its run branch (no uncommitted changes and no commits of its own, as when the script does not compile or the executor refuses the work directory) has nothing to resume: its run branch is deleted.
 5. The run branch is hidden (it does not show in the list of branches). When a run branch is kept because its commit or merge failed, the plugin also creates a visible branch `nf-<session id>-<branch>-failed` at the same commit, and names it in the error. lakeFS cannot change the flag of an existing branch, so the hidden branch stays, which is what a resumed run looks for. When a later run of the same session merges, the visible branch is deleted. To list hidden branches yourself, ask the lakeFS API for `show_hidden=true`.
 
 Consequences:

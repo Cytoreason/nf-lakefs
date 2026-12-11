@@ -88,6 +88,9 @@ class LakeFSObserver implements TraceObserverV2 {
     void onFlowComplete() {
         if (!session.isSuccess()) {
             log.debug("Skipping lakeFS auto-commit: workflow did not complete successfully")
+            // the run branches are kept for a resumed run, unless there is nothing on them
+            for (NextflowLakeFSPath dir : committedDirs())
+                ((NextflowLakeFSFileSystem) dir.getFileSystem()).discardRunBranchIfEmpty()
             return
         }
         final dirs = committedDirs()

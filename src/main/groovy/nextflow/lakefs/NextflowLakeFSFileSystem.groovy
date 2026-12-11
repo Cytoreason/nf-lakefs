@@ -125,6 +125,32 @@ class NextflowLakeFSFileSystem extends FileSystem {
         }
     }
 
+    /**
+     * For a run that failed: delete its run branch when there is nothing on it to resume (no uncommitted changes
+     * and no commits of its own), as a run that failed at start leaves it. It is kept otherwise, or when it
+     * cannot be checked.
+     *
+     * @return true when the run branch was deleted
+     */
+    synchronized boolean discardRunBranchIfEmpty() {
+        final String name = runBranch
+        if (name == null)
+            return false
+        final client = provider.lakeFSClient
+        try {
+            if (client.hasUncommittedChanges(repository, name) || client.hasChangesSince(repository, ref, name))
+                return false
+            client.deleteBranch(repository, name)
+            log.info("Deleted the run branch '$name' of repository '$repository': the run failed and had written nothing")
+            runBranch = null
+            return true
+        }
+        catch (Exception e) {
+            log.warn("Could not check whether the run branch '$name' of repository '$repository' is empty, it is kept: ${e.message}")
+            return false
+        }
+    }
+
     static String visibleBranchName(String runBranch) {
         return runBranch + '-failed'
     }

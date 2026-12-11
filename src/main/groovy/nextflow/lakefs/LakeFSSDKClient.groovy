@@ -202,6 +202,16 @@ class LakeFSSDKClient {
         return result.reference
     }
 
+    /** Whether a branch has uncommitted changes. */
+    boolean hasUncommittedChanges(String repo, String branch) {
+        return !branchesApi.diffBranch(repo, branch).amount(1).execute().results.isEmpty()
+    }
+
+    /** Whether a ref has changes (committed) since it left baseRef: a three-dot diff, from their merge base. */
+    boolean hasChangesSince(String repo, String baseRef, String ref) {
+        return !refsApi.diffRefs(repo, baseRef, ref).type('three_dot').amount(1).execute().results.isEmpty()
+    }
+
     void createBranchIfNotExists(String repo, String branch, String sourceBranch) {
         if (!branchExists(repo, branch)) {
             createBranch(repo, branch, sourceBranch)
