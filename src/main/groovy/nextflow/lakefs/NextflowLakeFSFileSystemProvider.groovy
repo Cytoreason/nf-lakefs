@@ -11,6 +11,7 @@ import nextflow.file.CopyMoveHelper
 import nextflow.file.CopyOptions
 import nextflow.file.FileHelper
 import nextflow.file.FileSystemTransferAware
+import nextflow.plugin.Plugins
 import org.eclipse.jgit.errors.NotSupportedException
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -179,6 +180,34 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                     break
                 default: throw new RuntimeException("only signed url and physical path are supported")
             }
+        }
+    }
+
+    /** The plugin that reads and writes each backend in physical_path mode. */
+    static final Map<String, String> BACKEND_PLUGINS = [gs: 'nf-google', s3: 'nf-amazon'].asImmutable()
+
+    /** Starts a plugin; replaced in tests. */
+    protected Closure pluginStarter = { String id -> Plugins.startIfMissing(id) }
+
+    /**
+     * In physical_path mode, starts the plugin of the repository's backend (nf-google, nf-amazon) now, not at
+     * the first transfer. Nextflow builds its list of serializers once, from the plugins started at that moment,
+     * and numbers the classes in that order: when the backend plugin started at the first transfer, the task
+     * cache written by one run could not be read by the next.
+     */
+    protected void startBackendPlugin(String repository) {
+        if (transferMode != TransferMode.physicalPath)
+            return
+        try {
+            final String scheme = URI.create(getRepositoryStorageNamespace(repository)).scheme?.toLowerCase()
+            final String plugin = BACKEND_PLUGINS.get(scheme)
+            if (plugin) {
+                log.debug("Starting the plugin '$plugin' for the $scheme:// backend of lakeFS repository '$repository'")
+                pluginStarter.call(plugin)
+            }
+        }
+        catch (Exception e) {
+            log.debug("Could not start the backend plugin of lakeFS repository '$repository': ${e.message}")
         }
     }
 
@@ -410,6 +439,8 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
 
             // Check/create ref once at file system creation
             ensureRefExists(repoAndRef.repository, repoAndRef.ref)
+
+            startBackendPlugin(repoAndRef.repository)
 
             fs = new NextflowLakeFSFileSystem(this, uri, repoAndRef.repository, repoAndRef.ref)
             fileSystems.put(fileSystemKey, fs)
