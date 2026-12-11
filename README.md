@@ -57,7 +57,8 @@ lakefs {
 | `readTimeout` | No | `60s` | HTTP read timeout for lakeFS API calls |
 | `connectTimeout` | No | `30s` | HTTP connect timeout for lakeFS API calls |
 | `allowedSchemaBucketsForLinking` | No | `[]` | Whitelist of cloud storage scheme+bucket entries (e.g. `s3://bucket`, `gs://bucket`; bucket name patterns such as `gs://*-public-*` or `*` for any are accepted, see below) allowed as link sources when the source bucket differs from the repository's backing bucket. Only used with `physical_path` transfer mode. |
-| `autoCommit` | No | `false` | Automatically commit the branch backing the workflow output directory once the workflow completes successfully. See [Committing Changes](#committing-changes). |
+| `autoCommit` | No | `false` | Automatically commit the branch backing the workflow output directory once the workflow completes successfully; the run works on a private branch that is merged at the end. See [Committing Changes](#committing-changes). |
+| `autoCommitWorkDir` | No | `true` | The same for the branch backing the work directory (`bucketDir` / `workDir`), when it is a `lakefs://` path. |
 ### Auto-Create Branch
 
 When `autoCreateBranch` is enabled, the plugin will automatically create a new branch if it doesn't exist when you attempt to write to it. This is useful for workflows that dynamically create output branches.
@@ -189,13 +190,36 @@ lakefs {
 outputDir = 'lakefs://my-repo/output-branch/path/to/'
 ```
 
-The commit message is always taken from `params.lakefs_commit_message`, since — unlike the lakeFS connection settings above — it's specific to a single run rather than the environment, and so is naturally passed as a pipeline param on the command line rather than hardcoded in `nextflow.config`:
+The work directory (`bucketDir`, or `workDir`) is switched separately, with `lakefs.autoCommitWorkDir`, and that one is **on by default**: a `lakefs://` work directory is committed at the end of a successful run unless you set `autoCommitWorkDir = false`. If both directories are on the same branch, the branch is committed when either option is on (a branch is committed as a whole).
+
+| | `autoCommit` (default `false`) | `autoCommitWorkDir` (default `true`) |
+|---|---|---|
+| Commits | the branch of `outputDir` | the branch of `bucketDir` / `workDir` |
+
+The commit message is `params.lakefs_commit_message` when it is given, since — unlike the lakeFS connection settings above — it's specific to a single run rather than the environment:
 
 ```shell
 nextflow run main.nf --lakefs_commit_message "my commit message"
 ```
 
-If `params.lakefs_commit_message` isn't provided, the plugin logs a warning as soon as the run starts, then a clear error once the workflow finishes, and no commit is attempted. If the workflow doesn't complete successfully, or the output directory isn't a `lakefs://` path, no commit is attempted either.
+Without it the plugin generates one from the run: `Nextflow run '<run name>' of <pipeline>@<revision> (session <session id>)`.
+
+If the workflow doesn't complete successfully, or the directory isn't a `lakefs://` path, no commit is attempted.
+
+#### Run branches: several runs on one branch
+
+Runs that share a branch and commit it would interfere: a lakeFS commit takes everything on the branch (also what another run has only half written), concurrent commits on one branch collide, and lakeFS refuses to merge into a branch with uncommitted changes. So a run that commits a directory (`autoCommit`, `autoCommitWorkDir`) does not write to the branch you named:
+
+1. When the run starts, the plugin creates a hidden branch `nf-<session id>-<branch>` from the branch of each directory it commits (one branch if they are the same).
+2. During the run everything written to those `lakefs://` paths lands on the run branch. The paths the pipeline sees do not change: same URI, same branch name.
+3. When the workflow succeeds, the run branch is committed, merged into the branch you named, and deleted.
+4. When the workflow fails, the run branch is kept. A run resumed with the same session id (`-resume <session id>`) finds it and continues on it.
+
+Consequences:
+- Until the merge, the branch you named does not have the output of the run. Anything that reads that branch by name from outside the plugin during the run (another tool, a task using its own lakeFS client) sees the old content. If your pipeline needs that for a directory, switch its option off and commit yourself.
+- For a directory whose option is off nothing of this applies: paths are written directly to the branch they name. Several runs can write to one uncommitted branch safely; they should not both commit it.
+- Do not mix the two on one branch: a run that writes directly leaves the branch with uncommitted changes, and the merge of a committing run into it is refused (it is retried a few times, then the run branch is kept and an error is logged).
+- If two runs write different content to the same path, the merge of the second one reports a conflict; its run branch is kept so nothing is lost.
 
 ### Committing manually
 
@@ -209,7 +233,7 @@ workflow.onComplete {
 }
 ```
 
-`path` can be any `lakefs://<repo>/<branch>/...` URI on the branch you want to commit; only the repository and branch components are used. `lakefsCommit` returns the created commit ID.
+`path` can be any `lakefs://<repo>/<branch>/...` URI on the branch you want to commit; only the repository and branch components are used. `lakefsCommit` returns the created commit ID. When the branch has a run branch (see above), `lakefsCommit` finishes it: commit, merge and delete, returning the reference of the merge.
 
 ## Support & contributions
 

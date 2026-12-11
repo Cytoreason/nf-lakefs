@@ -43,6 +43,11 @@ class LakeFSCommitSupport {
         final provider = (NextflowLakeFSFileSystemProvider) lakeFSPath.getFileSystem().provider()
         final repository = lakeFSPath.repository()
         final branch = lakeFSPath.ref()
+        final fileSystem = (NextflowLakeFSFileSystem) lakeFSPath.getFileSystem()
+        if (fileSystem.hasRunBranch()) {
+            log.info("Committing the run branch '${fileSystem.apiRef()}' of lakeFS repository '$repository' and merging it into '$branch' with message: $message")
+            return fileSystem.commitRunBranch(message)
+        }
         log.info("Committing lakeFS repository '$repository' branch '$branch' with message: $message")
         return provider.lakeFSClient.commit(repository, branch, message)
     }

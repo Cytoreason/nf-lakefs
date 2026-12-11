@@ -26,4 +26,23 @@ class LakeFSConfigSpec extends Specification {
         expect:
         !new LakeFSConfig([:]).autoCommit
     }
+
+    def 'autoCommitWorkDir defaults to true'() {
+        expect:
+        new LakeFSConfig().autoCommitWorkDir
+        new LakeFSConfig([:]).autoCommitWorkDir
+    }
+
+    def 'should parse autoCommitWorkDir=#value from opts'() {
+        expect:
+        new LakeFSConfig([autoCommitWorkDir: value]).autoCommitWorkDir == expected
+
+        where:
+        value   | expected
+        true    | true
+        false   | false
+        'true'  | true
+        'false' | false
+        null    | true
+    }
 }

@@ -51,6 +51,11 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
         lakeFSFileSystem.ref
     }
 
+    /** The branch the lakeFS calls for this path go to: the run branch when there is one, else {@link #ref()}. */
+    String apiRef() {
+        lakeFSFileSystem.apiRef()
+    }
+
     @Override
     FileSystem getFileSystem() {
         return lakeFSFileSystem

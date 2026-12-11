@@ -89,7 +89,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         final NextflowLakeFSPath lakeFSPath = (NextflowLakeFSPath) remoteFile
 
         lakeFSClient
-                .listObjects(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath, transferMode.presign)
+                .listObjects(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath, transferMode.presign)
                 .getResults()
                 .forEach {
                     log.debug(it.toString())
@@ -144,7 +144,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                 }
             }
             // Generate a new backend staging location to upload the target to
-            def targetStagingLocation = lakeFSClient.getStagingLocation(lakeFSTarget.repository(), lakeFSTarget.ref(), lakeFSTarget.objectPath, transferMode.presign)
+            def targetStagingLocation = lakeFSClient.getStagingLocation(lakeFSTarget.repository(), lakeFSTarget.apiRef(), lakeFSTarget.objectPath, transferMode.presign)
             if (log.isDebugEnabled())
                 log.debug("******** staging " + lakeFSTarget + " to " + targetStagingLocation.physicalAddress.toString())
             switch (transferMode) {
@@ -247,14 +247,14 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         tags = tags.collectEntries { k, v -> [(k.toString()): v.toString()] // needed to convert from GString type to string
         }
         if (log.isTraceEnabled())
-            log.trace("tags " + lakeFSTarget.repository() + " " + lakeFSTarget.ref() + " " + lakeFSTarget.objectPath + " " + tags)
+            log.trace("tags " + lakeFSTarget.repository() + " " + lakeFSTarget.apiRef() + " " + lakeFSTarget.objectPath + " " + tags)
 
         def stagingMetadata = new StagingMetadata()
         stagingMetadata.setUserMetadata(tags)
         stagingMetadata.setStaging(stagingLocation)
         stagingMetadata.setChecksum(objectProperties.checksum as String)
         stagingMetadata.setSizeBytes(objectProperties.size)
-        def objectStats = lakeFSClient.linkPhysicalAddress(lakeFSTarget.repository(), lakeFSTarget.ref(), lakeFSTarget.objectPath,
+        def objectStats = lakeFSClient.linkPhysicalAddress(lakeFSTarget.repository(), lakeFSTarget.apiRef(), lakeFSTarget.objectPath,
                 stagingMetadata)
         log.trace(objectStats)
     }
@@ -365,7 +365,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
             //  because the lakefs backend storage fails when used as staged backend
             def lakefsSource = (NextflowLakeFSPath) existingSource
             final sourceRepo = lakefsSource.repository()
-            final sourceRef = lakefsSource.ref()
+            final sourceRef = lakefsSource.apiRef()
             final sourcePath = lakefsSource.objectPath
             def sourceObjectStats = lakeFSClient.getPathStats(sourceRepo, sourceRef, sourcePath, false)
             sourcePhysicalPath = FileHelper.asPath(sourceObjectStats.physicalAddress)
@@ -526,7 +526,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         final NextflowLakeFSPath lakeFSPath = (NextflowLakeFSPath) path
         lakeFSPath.setCachedAttributes(null)
         if (options.contains(StandardOpenOption.WRITE) || options.contains(StandardOpenOption.CREATE) || options.contains(StandardOpenOption.CREATE_NEW) || options.contains(StandardOpenOption.APPEND)) {
-            def stagingLocation = lakeFSClient.getStagingLocation(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath, transferMode.presign)
+            def stagingLocation = lakeFSClient.getStagingLocation(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath, transferMode.presign)
 
             switch (transferMode) {
                 case TransferMode.signedURL:
@@ -538,7 +538,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                 default: throw new RuntimeException("only signed url and physical path are supported")
             }
         } else {
-            def stats = lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath, transferMode.presign)
+            def stats = lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath, transferMode.presign)
             def physicalPath = FileHelper.asPath(stats.physicalAddress)
             return physicalPath.getFileSystem().provider().newByteChannel(physicalPath, options, attrs)
         }
@@ -553,7 +553,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                 ? lakeFSPath.objectPath
                 : lakeFSPath.objectPath + '/'
         Iterator<NextflowLakeFSPath> lakeFSPathStream = lakeFSClient
-                .listObjects(lakeFSPath.repository(), lakeFSPath.ref(), prefix)
+                .listObjects(lakeFSPath.repository(), lakeFSPath.apiRef(), prefix)
                 .getResults()
                 .stream()
                 .map(objectSummary -> {
@@ -585,7 +585,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
     @Override
     void delete(Path path) {
         final lakeFSPath = (NextflowLakeFSPath) path
-        lakeFSClient.deleteObject(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+        lakeFSClient.deleteObject(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath)
 // todo ron >> not handling directory delete yet
 //        final repository = (((LakeFSFileSystem)) lakeFSPath.fileSystem).repository
 //        final ref = lakeFSPath.ref
@@ -609,7 +609,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         if (source instanceof NextflowLakeFSPath) {
             def lakefsSource = (NextflowLakeFSPath) source
             final sourceRepo = lakefsSource.repository()
-            final sourceRef = lakefsSource.ref()
+            final sourceRef = lakefsSource.apiRef()
             final sourcePath = lakefsSource.objectPath
             if (isDirectory(source)) {
                 upload(source, target, options)
@@ -638,7 +638,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
      * (Replacing the link by a copy altogether would store every published output twice.)
      */
     private void copyObject(NextflowLakeFSPath source, NextflowLakeFSPath target, CopyOption... options) {
-        def stats = lakeFSClient.getPathStats(source.repository(), source.ref(), source.objectPath, transferMode.presign)
+        def stats = lakeFSClient.getPathStats(source.repository(), source.apiRef(), source.objectPath, transferMode.presign)
         final String address = stats?.physicalAddress
         target.setCachedAttributes(null) // this is about to change
 
@@ -663,7 +663,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         if (source.repository() == target.repository()) {
             if (log.isDebugEnabled())
                 log.debug("copying " + source + " to " + target + " with the lakeFS copy api")
-            lakeFSClient.copyObject(source.repository(), source.ref(), source.objectPath, target.ref(), target.objectPath)
+            lakeFSClient.copyObject(source.repository(), source.apiRef(), source.objectPath, target.apiRef(), target.objectPath)
         } else {
             if (log.isDebugEnabled())
                 log.debug("copying file " + address + " in " + target)
@@ -805,7 +805,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
     private LakeFSFileAttributes readAttr0(NextflowLakeFSPath lakeFSPath) throws IOException {
         def cachedAttributes = lakeFSPath.getCachedAttributes()
         if (cachedAttributes) return cachedAttributes
-        ObjectStats objectSummary = lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+        ObjectStats objectSummary = lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath)
 
         // parse the data to BasicFileAttributes.
         FileTime lastModifiedTime = FileTime.from(objectSummary.getMtime(), TimeUnit.MILLISECONDS)
@@ -843,16 +843,16 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
             NextflowLakeFSPath lakeFSPath = (NextflowLakeFSPath) path
             try {
                 if (lakeFSPath.objectPath.isEmpty() || lakeFSPath.objectPath.endsWith("/")) {
-                    lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+                    lakeFSClient.getPathStats(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath)
                 } else {
                     try {
-                        lakeFSClient.headObject(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+                        lakeFSClient.headObject(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath)
                     } catch (ApiException e) {
                         // lakeFS has no directories: a prefix that is not itself an object is a 404.
                         // A path with objects under it (e.g. a directory output) still exists.
                         if (e.code != 404)
                             return false
-                        return lakeFSClient.hasObjectsUnder(lakeFSPath.repository(), lakeFSPath.ref(), lakeFSPath.objectPath)
+                        return lakeFSClient.hasObjectsUnder(lakeFSPath.repository(), lakeFSPath.apiRef(), lakeFSPath.objectPath)
                     }
                 }
                 return true
