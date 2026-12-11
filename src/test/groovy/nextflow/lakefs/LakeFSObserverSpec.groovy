@@ -229,6 +229,7 @@ class LakeFSObserverSpec extends Specification {
         def client = Mock(LakeFSSDKClient)
         def provider = providerWith(client)
         client.branchExists(*_) >> false
+        client.hasUncommittedChanges(*_) >> true   // the run wrote something
         def session = Mock(Session) {
             getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
             getUniqueId() >> UUID.fromString(SESSION_ID)
@@ -368,5 +369,32 @@ class LakeFSObserverSpec extends Specification {
         then:
         1 * client.commit('repo', 'out', 'hello') >> { throw new io.lakefs.clients.sdk.ApiException(400, 'Bad Request', [:], '{"message":"commit: no changes"}') }
         noExceptionThrown()
+    }
+
+    def 'a failed run that wrote nothing deletes its run branches'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerWith(client)
+        client.branchExists(*_) >> false
+        def session = Mock(Session) {
+            getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
+            getUniqueId() >> UUID.fromString(SESSION_ID)
+            isSuccess() >> false
+            getOutputDir() >> pathOn(provider, 'repo', 'out')
+            getBucketDir() >> pathOn(provider, 'repo', 'work')
+        }
+        def observer = new LakeFSObserver(true, true)
+        observer.onFlowCreate(session)
+
+        when:
+        observer.onFlowComplete()
+
+        then:
+        _ * client.hasUncommittedChanges(*_) >> false
+        _ * client.hasChangesSince(*_) >> false
+        1 * client.deleteBranch('repo', "nf-${SESSION_ID}-out")
+        1 * client.deleteBranch('repo', "nf-${SESSION_ID}-work")
+        0 * client.commit(*_)
+        0 * client.merge(*_)
     }
 }

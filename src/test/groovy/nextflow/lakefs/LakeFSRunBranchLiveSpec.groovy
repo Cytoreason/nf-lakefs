@@ -34,7 +34,7 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
     @Shared ObjectsApi objectsApi
     @Shared BranchesApi branchesApi
     @Shared String base = 'tmp-runbranch-' + System.currentTimeMillis()
-    @Shared List<String> sessions = (1..4).collect { UUID.randomUUID().toString() }
+    @Shared List<String> sessions = (1..7).collect { UUID.randomUUID().toString() }
 
     ObjectsApi getLakeFSClient() { objectsApi }
 
@@ -164,5 +164,25 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
         !branchesApi.listBranches(REPO).prefix('nf-').amount(100).execute().results*.id.contains(runName)
         onBranch(runName + '-failed', "${prefix}/task1/out.txt")
         !onBranch(base, "${prefix}/task1/out.txt")
+    }
+
+    def 'a failed run that wrote nothing leaves no run branch; one with work or commits keeps it'() {
+        given:
+        def provider = provider()
+        def prefix = "runbranch-discard-${System.currentTimeMillis()}"
+        def empty = run(provider, sessions[4])
+        def uncommitted = run(provider, sessions[5])
+        Files.write(new NextflowLakeFSPath(uncommitted, "${prefix}/u.txt"), 'u\n'.bytes)
+        def committed = run(provider, sessions[6])
+        Files.write(new NextflowLakeFSPath(committed, "${prefix}/c.txt"), 'c\n'.bytes)
+        provider.lakeFSClient.commit(REPO, committed.apiRef(), 'an earlier attempt')
+
+        expect:
+        empty.discardRunBranchIfEmpty()
+        !branchExists(NextflowLakeFSFileSystem.runBranchName(sessions[4], base))
+        !uncommitted.discardRunBranchIfEmpty()
+        branchExists(NextflowLakeFSFileSystem.runBranchName(sessions[5], base))
+        !committed.discardRunBranchIfEmpty()
+        branchExists(NextflowLakeFSFileSystem.runBranchName(sessions[6], base))
     }
 }
