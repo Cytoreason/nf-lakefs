@@ -214,6 +214,7 @@ Runs that share a branch and commit it would interfere: a lakeFS commit takes ev
 2. During the run everything written to those `lakefs://` paths lands on the run branch. The paths the pipeline sees do not change: same URI, same branch name.
 3. When the workflow succeeds, the run branch is committed, merged into the branch you named, and deleted.
 4. When the workflow fails, the run branch is kept. A run resumed with the same session id (`-resume <session id>`) finds it and continues on it.
+5. The run branch is hidden (it does not show in the list of branches). When a run branch is kept because its commit or merge failed, the plugin also creates a visible branch `nf-<session id>-<branch>-failed` at the same commit, and names it in the error. lakeFS cannot change the flag of an existing branch, so the hidden branch stays, which is what a resumed run looks for. When a later run of the same session merges, the visible branch is deleted. To list hidden branches yourself, ask the lakeFS API for `show_hidden=true`.
 
 Consequences:
 - Until the merge, the branch you named does not have the output of the run. Anything that reads that branch by name from outside the plugin during the run (another tool, a task using its own lakeFS client) sees the old content. If your pipeline needs that for a directory, switch its option off and commit yourself.

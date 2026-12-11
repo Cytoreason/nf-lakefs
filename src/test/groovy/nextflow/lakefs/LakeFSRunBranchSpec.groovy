@@ -203,6 +203,134 @@ class LakeFSRunBranchSpec extends Specification {
         fs.hasRunBranch()
     }
 
+    // ---- a run branch that could not be merged is made visible ----
+    // The run branch is hidden (it would clutter the list of branches while runs are going), which also makes
+    // it hard to find when it is the only copy of the work of a run. lakeFS cannot change the flag of an
+    // existing branch, so a visible branch is created at the same commit; the hidden one stays, so that a
+    // resumed run still finds it by name.
+
+    private static final String FAILED = RUN + '-failed'
+
+    def 'a merge that keeps failing creates a visible branch at the run branch, and names it in the error'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+        fs.mergeRetryDelayMillis = 1
+        client.branchExists('repo', RUN) >> true
+        client.branchExists('repo', FAILED) >> false
+        fs.beginRunBranch(SESSION)
+
+        when:
+        fs.commitRunBranch('my message')
+
+        then:
+        1 * client.commit('repo', RUN, 'my message') >> 'commit-1'
+        (2.._) * client.merge('repo', RUN, 'work', 'my message') >> { throw new ApiException(400, 'Bad Request', [:], '{"message":"uncommitted changes (dirty branch)"}') }
+        1 * client.createBranch('repo', FAILED, RUN)
+        0 * client.deleteBranch(*_)
+        def e = thrown(IOException)
+        e.message.contains(FAILED)
+        e.message.contains(RUN)
+        fs.hasRunBranch()
+        fs.apiRef() == RUN
+    }
+
+    def 'a commit that fails also makes the run branch visible'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+        client.branchExists('repo', RUN) >> true
+        client.branchExists('repo', FAILED) >> false
+        fs.beginRunBranch(SESSION)
+
+        when:
+        fs.commitRunBranch('my message')
+
+        then:
+        1 * client.commit('repo', RUN, 'my message') >> { throw new ApiException(500, 'boom') }
+        1 * client.createBranch('repo', FAILED, RUN)
+        0 * client.merge(*_)
+        thrown(ApiException)
+    }
+
+    def 'when the visible branch cannot be created the original error is still the one reported'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+        fs.mergeRetryDelayMillis = 1
+        client.branchExists('repo', RUN) >> true
+        client.branchExists('repo', FAILED) >> false
+        fs.beginRunBranch(SESSION)
+
+        when:
+        fs.commitRunBranch('my message')
+
+        then:
+        1 * client.commit('repo', RUN, 'my message') >> 'commit-1'
+        (2.._) * client.merge(*_) >> { throw new ApiException(409, 'Conflict', [:], '{"message":"conflict found"}') }
+        1 * client.createBranch('repo', FAILED, RUN) >> { throw new ApiException(500, 'cannot create') }
+        def e = thrown(IOException)
+        e.message.contains('Cannot merge')
+        e.message.contains(RUN)
+        !e.message.contains(FAILED)
+    }
+
+    def 'a visible branch that already exists (an earlier failure of the same run) is left as it is'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+        fs.mergeRetryDelayMillis = 1
+        client.branchExists('repo', RUN) >> true
+        client.branchExists('repo', FAILED) >> true
+        fs.beginRunBranch(SESSION)
+
+        when:
+        fs.commitRunBranch('my message')
+
+        then:
+        1 * client.commit('repo', RUN, 'my message') >> 'commit-1'
+        (2.._) * client.merge(*_) >> { throw new ApiException(409, 'Conflict', [:], '{"message":"conflict found"}') }
+        0 * client.createBranch(*_)
+        thrown(IOException)
+    }
+
+    def 'a run that merges after an earlier failure removes the visible branch'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+        client.branchExists('repo', RUN) >> true
+        client.branchExists('repo', FAILED) >> true
+        fs.beginRunBranch(SESSION)
+
+        when:
+        def result = fs.commitRunBranch('my message')
+
+        then:
+        1 * client.commit('repo', RUN, 'my message') >> 'commit-1'
+        1 * client.merge('repo', RUN, 'work', 'my message') >> 'merge-1'
+        1 * client.deleteBranch('repo', RUN)
+        1 * client.deleteBranch('repo', FAILED)
+        result == 'merge-1'
+    }
+
+    def 'a successful run has no visible branch to remove'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+        client.branchExists('repo', RUN) >> true
+        client.branchExists('repo', FAILED) >> false
+        fs.beginRunBranch(SESSION)
+
+        when:
+        fs.commitRunBranch('my message')
+
+        then:
+        1 * client.commit('repo', RUN, 'my message') >> 'commit-1'
+        1 * client.merge('repo', RUN, 'work', 'my message') >> 'merge-1'
+        1 * client.deleteBranch('repo', RUN)
+        0 * client.deleteBranch('repo', FAILED)
+    }
+
     def 'a commit that fails for another reason fails, nothing is merged or deleted'() {
         given:
         def client = Mock(LakeFSSDKClient)

@@ -34,7 +34,7 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
     @Shared ObjectsApi objectsApi
     @Shared BranchesApi branchesApi
     @Shared String base = 'tmp-runbranch-' + System.currentTimeMillis()
-    @Shared List<String> sessions = (1..3).collect { UUID.randomUUID().toString() }
+    @Shared List<String> sessions = (1..4).collect { UUID.randomUUID().toString() }
 
     ObjectsApi getLakeFSClient() { objectsApi }
 
@@ -49,7 +49,7 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
     }
 
     def cleanupSpec() {
-        ([base] + sessions.collect { NextflowLakeFSFileSystem.runBranchName(it, base) }).each {
+        ([base] + sessions.collect { NextflowLakeFSFileSystem.runBranchName(it, base) } + sessions.collect { NextflowLakeFSFileSystem.runBranchName(it, base) + '-failed' }).each {
             try { branchesApi.deleteBranch(REPO, it).force(true).execute() } catch (Throwable ignored) { }
         }
     }
@@ -138,5 +138,31 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
         then:
         onBranch(base, "${prefix}/task1/out.txt")
         !branchExists(NextflowLakeFSFileSystem.runBranchName(sessions[2], base))
+    }
+
+    def 'a merge that cannot be done leaves a visible branch with the work of the run'() {
+        given:
+        def provider = provider()
+        def prefix = "runbranch-failed-${System.currentTimeMillis()}"
+        def fs = run(provider, sessions[3])
+        fs.mergeRetryDelayMillis = 1
+        Files.write(new NextflowLakeFSPath(fs, "${prefix}/task1/out.txt"), 'work\n'.bytes)
+        and: 'the branch it merges into has uncommitted changes (another run writing directly): lakeFS refuses the merge'
+        objectsApi.uploadObject(REPO, base, "${prefix}/dirty.txt").content(java.nio.file.Files.createTempFile('d', '.txt').toFile()).execute()
+        def runName = NextflowLakeFSFileSystem.runBranchName(sessions[3], base)
+
+        when:
+        fs.commitRunBranch('will not merge')
+
+        then:
+        def e = thrown(IOException)
+        e.message.contains(runName + '-failed')
+
+        and: 'the visible branch is where the hidden one is, and is listed without asking for hidden branches'
+        branchesApi.getBranch(REPO, runName + '-failed').execute().commitId == branchesApi.getBranch(REPO, runName).execute().commitId
+        branchesApi.listBranches(REPO).prefix('nf-').amount(100).execute().results*.id.contains(runName + '-failed')
+        !branchesApi.listBranches(REPO).prefix('nf-').amount(100).execute().results*.id.contains(runName)
+        onBranch(runName + '-failed', "${prefix}/task1/out.txt")
+        !onBranch(base, "${prefix}/task1/out.txt")
     }
 }

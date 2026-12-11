@@ -101,18 +101,69 @@ class NextflowLakeFSFileSystem extends FileSystem {
             throw new IllegalStateException("No run branch on lakefs://$repository/$ref")
         final client = provider.lakeFSClient
         try {
-            client.commit(repository, name, message)
+            try {
+                client.commit(repository, name, message)
+            }
+            catch (ApiException e) {
+                // nothing written since the last commit (a resumed run that was committed before, a run without
+                // output): there may still be commits to merge
+                if (!isNoChanges(e))
+                    throw e
+            }
+            final String reference = mergeRunBranch(name, message)
+            client.deleteBranch(repository, name)
+            removeVisibleCopy(name)
+            runBranch = null
+            return reference
         }
-        catch (ApiException e) {
-            // nothing written since the last commit (a resumed run that was committed before, a run without
-            // output): there may still be commits to merge
-            if (!isNoChanges(e))
-                throw e
+        catch (Exception e) {
+            // the run branch is the only copy of the work of the run: make it easy to find
+            final String visible = exposeRunBranch(name)
+            if (visible && e instanceof IOException)
+                throw new IOException(e.message + " It is also available, visible in the list of branches, as '$visible'.".toString(), e.cause ?: e)
+            throw e
         }
-        final String reference = mergeRunBranch(name, message)
-        client.deleteBranch(repository, name)
-        runBranch = null
-        return reference
+    }
+
+    static String visibleBranchName(String runBranch) {
+        return runBranch + '-failed'
+    }
+
+    /**
+     * The run branch is hidden, and lakeFS cannot change that on an existing branch, so a visible branch is
+     * created at the same commit. The hidden branch stays: a resumed run finds it by name.
+     *
+     * @return the name of the visible branch, or null when it could not be created
+     */
+    private String exposeRunBranch(String name) {
+        final client = provider.lakeFSClient
+        final String visible = visibleBranchName(name)
+        try {
+            if (client.branchExists(repository, visible)) {
+                log.warn("The branch '$visible' of repository '$repository' exists already (an earlier failure of this run) and is not updated; the work of the run is on '$name'")
+                return visible
+            }
+            client.createBranch(repository, visible, name)
+            log.warn("The run branch '$name' could not be merged into '$ref'; its work is also on the branch '$visible' of repository '$repository'")
+            return visible
+        }
+        catch (Exception e) {
+            log.warn("Could not create the visible branch '$visible' of repository '$repository' for the run branch '$name': ${e.message}")
+            return null
+        }
+    }
+
+    /** A run that was merged after an earlier failure no longer needs the visible branch of that failure. */
+    private void removeVisibleCopy(String name) {
+        final client = provider.lakeFSClient
+        final String visible = visibleBranchName(name)
+        try {
+            if (client.branchExists(repository, visible))
+                client.deleteBranch(repository, visible)
+        }
+        catch (Exception e) {
+            log.warn("Could not delete the branch '$visible' of repository '$repository': ${e.message}")
+        }
     }
 
     private String mergeRunBranch(String name, String message) throws IOException {
