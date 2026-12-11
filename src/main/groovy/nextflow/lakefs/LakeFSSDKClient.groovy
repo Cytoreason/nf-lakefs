@@ -5,7 +5,9 @@ import io.lakefs.clients.sdk.ApiException
 import io.lakefs.clients.sdk.BranchesApi
 import io.lakefs.clients.sdk.CommitsApi
 import io.lakefs.clients.sdk.ObjectsApi
+import io.lakefs.clients.sdk.RefsApi
 import io.lakefs.clients.sdk.RepositoriesApi
+import io.lakefs.clients.sdk.model.Merge
 import io.lakefs.clients.sdk.StagingApi
 import io.lakefs.clients.sdk.TagsApi
 import io.lakefs.clients.sdk.model.BranchCreation
@@ -33,6 +35,7 @@ class LakeFSSDKClient {
     TagsApi tagsApi
     CommitsApi commitsApi
     RepositoriesApi repositoriesApi
+    RefsApi refsApi
 
     LakeFSSDKClient(lakeFSConfig) {
 
@@ -52,6 +55,7 @@ class LakeFSSDKClient {
         this.tagsApi = new TagsApi(apiClient)
         this.commitsApi = new CommitsApi(apiClient)
         this.repositoriesApi = new RepositoriesApi(apiClient)
+        this.refsApi = new RefsApi(apiClient)
     }
 
     StagingLocation getStagingLocation(String repo, String ref, String objectPath, boolean presign) {
@@ -175,6 +179,27 @@ class LakeFSSDKClient {
         branchCreation.setSource(sourceBranch)
         branchesApi.createBranch(repo, branchCreation).execute()
         log.info("Created branch '$branch' from '$sourceBranch' in repository '$repo'")
+    }
+
+    /** A branch that is left out of the default branch listing: the private branch of a run. */
+    void createHiddenBranch(String repo, String branch, String sourceBranch) {
+        def branchCreation = new BranchCreation()
+        branchCreation.setName(branch)
+        branchCreation.setSource(sourceBranch)
+        branchCreation.setHidden(true)
+        branchesApi.createBranch(repo, branchCreation).execute()
+        log.info("Created hidden branch '$branch' from '$sourceBranch' in repository '$repo'")
+    }
+
+    /**
+     * Merges a reference into a branch.
+     *
+     * @return the reference of the merge commit
+     */
+    String merge(String repo, String sourceRef, String destinationBranch, String message) {
+        def result = refsApi.mergeIntoBranch(repo, sourceRef, destinationBranch).merge(new Merge().message(message)).execute()
+        log.info("Merged '$sourceRef' into branch '$destinationBranch' in repository '$repo': ${result.reference}")
+        return result.reference
     }
 
     void createBranchIfNotExists(String repo, String branch, String sourceBranch) {
