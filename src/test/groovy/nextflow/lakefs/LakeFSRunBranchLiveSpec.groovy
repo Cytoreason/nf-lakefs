@@ -34,7 +34,7 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
     @Shared ObjectsApi objectsApi
     @Shared BranchesApi branchesApi
     @Shared String base = 'tmp-runbranch-' + System.currentTimeMillis()
-    @Shared List<String> sessions = (1..7).collect { UUID.randomUUID().toString() }
+    @Shared List<String> sessions = (1..5).collect { UUID.randomUUID().toString() }
 
     ObjectsApi getLakeFSClient() { objectsApi }
 
@@ -49,7 +49,13 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
     }
 
     def cleanupSpec() {
-        ([base] + sessions.collect { NextflowLakeFSFileSystem.runBranchName(it, base) } + sessions.collect { NextflowLakeFSFileSystem.runBranchName(it, base) + '-failed' }).each {
+        final List<String> runBranches = []
+        try {
+            runBranches.addAll(branchesApi.listBranches(REPO).prefix('nf-').showHidden(true).amount(1000).execute().results*.id
+                    .findAll { String id -> sessions.any { id.startsWith("nf-${it}-${base}-".toString()) } })
+        }
+        catch (Throwable ignored) { }
+        ([base] + runBranches).each {
             try { branchesApi.deleteBranch(REPO, it).force(true).execute() } catch (Throwable ignored) { }
         }
     }
@@ -65,7 +71,7 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
     /** What a run has: its own file system for the shared branch (each Nextflow run is its own process). */
     private NextflowLakeFSFileSystem run(NextflowLakeFSFileSystemProvider provider, String session) {
         def fs = new NextflowLakeFSFileSystem(provider, URI.create("lakefs://${REPO}/${base}"), REPO, base)
-        fs.beginRunBranch(session)
+        fs.beginRunBranch(session, NextflowLakeFSFileSystem.newRunId())
         return fs
     }
 
@@ -104,6 +110,7 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
         !onBranch(base, "${prefix}/run-b/task1/out.txt")
 
         when: 'both finish at the same moment'
+        def runBranchA = runA.apiRef(), runBranchB = runB.apiRef()
         def results = [pool.submit({ runA.commitRunBranch('run a') } as Callable), pool.submit({ runB.commitRunBranch('run b') } as Callable)]*.get()
         pool.shutdown()
 
@@ -114,30 +121,42 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
 
         and: 'the shared branch has no uncommitted changes and the run branches are gone'
         branchesApi.diffBranch(REPO, base).execute().results.isEmpty()
-        !branchExists(NextflowLakeFSFileSystem.runBranchName(sessions[0], base))
-        !branchExists(NextflowLakeFSFileSystem.runBranchName(sessions[1], base))
+        !branchExists(runBranchA)
+        !branchExists(runBranchB)
     }
 
-    def 'a run that did not finish keeps its work, and the same session finds it again'() {
-        given:
+    def 'two runs of the same session: one finishing does not take the branch from the other'() {
+        given: 'two runs launched with the same -resume session id on the same branch (a shared cache)'
         def provider = provider()
-        def prefix = "runbranch-resume-${System.currentTimeMillis()}"
-        def failed = run(provider, sessions[2])
-        Files.write(new NextflowLakeFSPath(failed, "${prefix}/task1/out.txt"), 'kept\n'.bytes)
+        def prefix = "runbranch-same-session-${System.currentTimeMillis()}"
+        def runA = run(provider, sessions[2])
+        def runB = run(provider, sessions[2])
+        def runBranchA = runA.apiRef(), runBranchB = runB.apiRef()
+        Files.write(new NextflowLakeFSPath(runA, "${prefix}/a.txt"), 'a\n'.bytes)
+        Files.write(new NextflowLakeFSPath(runB, "${prefix}/b1.txt"), 'b1\n'.bytes)
 
-        when: 'the run is resumed (a new process, the same session id)'
-        def resumed = run(provider, sessions[2])
+        expect:
+        runBranchA != runBranchB
+
+        when: 'the first run finishes while the second is still running'
+        runA.commitRunBranch('run a')
+
+        and: 'the second keeps writing and reading on its own branch'
+        Files.write(new NextflowLakeFSPath(runB, "${prefix}/b2.txt"), 'b2\n'.bytes)
 
         then:
-        Files.exists(new NextflowLakeFSPath(resumed, "${prefix}/task1/out.txt"))
-        !onBranch(base, "${prefix}/task1/out.txt")
+        Files.exists(new NextflowLakeFSPath(runB, "${prefix}/b1.txt"))
+        branchExists(runBranchB)
+        !branchExists(runBranchA)
 
         when:
-        resumed.commitRunBranch('resumed run')
+        runB.commitRunBranch('run b')
 
         then:
-        onBranch(base, "${prefix}/task1/out.txt")
-        !branchExists(NextflowLakeFSFileSystem.runBranchName(sessions[2], base))
+        onBranch(base, "${prefix}/a.txt")
+        onBranch(base, "${prefix}/b1.txt")
+        onBranch(base, "${prefix}/b2.txt")
+        !branchExists(runBranchB)
     }
 
     def 'a merge that cannot be done leaves a visible branch with the work of the run'() {
@@ -149,7 +168,7 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
         Files.write(new NextflowLakeFSPath(fs, "${prefix}/task1/out.txt"), 'work\n'.bytes)
         and: 'the branch it merges into has uncommitted changes (another run writing directly): lakeFS refuses the merge'
         objectsApi.uploadObject(REPO, base, "${prefix}/dirty.txt").content(java.nio.file.Files.createTempFile('d', '.txt').toFile()).execute()
-        def runName = NextflowLakeFSFileSystem.runBranchName(sessions[3], base)
+        def runName = fs.apiRef()
 
         when:
         fs.commitRunBranch('will not merge')
@@ -166,23 +185,17 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
         !onBranch(base, "${prefix}/task1/out.txt")
     }
 
-    def 'a failed run that wrote nothing leaves no run branch; one with work or commits keeps it'() {
+    def 'a discarded run branch is gone and its work never reaches the named branch'() {
         given:
         def provider = provider()
         def prefix = "runbranch-discard-${System.currentTimeMillis()}"
-        def empty = run(provider, sessions[4])
-        def uncommitted = run(provider, sessions[5])
-        Files.write(new NextflowLakeFSPath(uncommitted, "${prefix}/u.txt"), 'u\n'.bytes)
-        def committed = run(provider, sessions[6])
-        Files.write(new NextflowLakeFSPath(committed, "${prefix}/c.txt"), 'c\n'.bytes)
-        provider.lakeFSClient.commit(REPO, committed.apiRef(), 'an earlier attempt')
+        def fs = run(provider, sessions[4])
+        def runBranch = fs.apiRef()
+        Files.write(new NextflowLakeFSPath(fs, "${prefix}/x.txt"), 'x\n'.bytes)
 
         expect:
-        empty.discardRunBranchIfEmpty()
-        !branchExists(NextflowLakeFSFileSystem.runBranchName(sessions[4], base))
-        !uncommitted.discardRunBranchIfEmpty()
-        branchExists(NextflowLakeFSFileSystem.runBranchName(sessions[5], base))
-        !committed.discardRunBranchIfEmpty()
-        branchExists(NextflowLakeFSFileSystem.runBranchName(sessions[6], base))
+        fs.discardRunBranch()
+        !branchExists(runBranch)
+        !onBranch(base, "${prefix}/x.txt")
     }
 }
