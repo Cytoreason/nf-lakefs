@@ -100,8 +100,7 @@ class NextflowLakeFSFileSystem extends FileSystem {
                 client.commit(repository, name, message)
             }
             catch (ApiException e) {
-                // nothing written since the last commit (a resumed run that was committed before, a run without
-                // output): there may still be commits to merge
+                // nothing written since the last commit (a run without output): there may still be commits to merge
                 if (!isNoChanges(e))
                     throw e
             }

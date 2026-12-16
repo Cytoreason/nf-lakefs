@@ -205,7 +205,7 @@ nextflow run main.nf --lakefs_commit_message "my commit message"
 
 Without it the plugin generates one from the run: `Nextflow run '<run name>' of <pipeline>@<revision> (session <session id>)`.
 
-If the workflow doesn't complete successfully, or the directory isn't a `lakefs://` path, no commit is attempted.
+If the directory isn't a `lakefs://` path, no commit is attempted. If the workflow doesn't complete successfully, the output directory is not committed, and the work directory is committed only through its run branch (see below).
 
 #### A `lakefs://` work directory
 
@@ -215,11 +215,14 @@ A `lakefs://` work directory (`-work-dir`, or `bucketDir` with an executor that 
 
 Runs that share a branch and commit it would interfere: a lakeFS commit takes everything on the branch (also what another run has only half written), concurrent commits on one branch collide, and lakeFS refuses to merge into a branch with uncommitted changes. So a run that commits a directory (`autoCommit`, `autoCommitWorkDir`) does not write to the branch you named:
 
-1. When the run starts, the plugin creates a hidden branch `nf-<session id>-<branch>` from the branch of each directory it commits (one branch if they are the same).
+1. When the run starts, the plugin creates a hidden branch `nf-<session id>-<branch>-<run id>` from the branch of each directory it commits (one branch if they are the same). The run id is 8 random hex characters, the same for all run branches of one run. A run branch belongs to one run only: it is always created new and never reused, so runs that share a session id (for example several pipelines launched with the same `-resume <session id>` to share a cache) do not interfere.
 2. During the run everything written to those `lakefs://` paths lands on the run branch. The paths the pipeline sees do not change: same URI, same branch name.
 3. When the workflow succeeds, the run branch is committed, merged into the branch you named, and deleted.
-4. When the workflow fails, the run branch is kept. A run resumed with the same session id (`-resume <session id>`) finds it and continues on it. A failed run that wrote nothing on its run branch (no uncommitted changes and no commits of its own, as when the script does not compile or the executor refuses the work directory) has nothing to resume: its run branch is deleted.
-5. The run branch is hidden (it does not show in the list of branches). When a run branch is kept because its commit or merge failed, the plugin also creates a visible branch `nf-<session id>-<branch>-failed` at the same commit, and names it in the error. lakeFS cannot change the flag of an existing branch, so the hidden branch stays, which is what a resumed run looks for. When a later run of the same session merges, the visible branch is deleted. To list hidden branches yourself, ask the lakeFS API for `show_hidden=true`.
+4. When the workflow fails, no run branch is kept for a later run:
+   - a run branch that holds only the work directory is committed and merged like a successful one, with the message `<commit message> (failed run)`, and deleted. The tasks that finished are on the named branch, where a resumed run finds them;
+   - a run branch that holds the output directory (also when the work directory is on the same branch) is deleted without merging, so the branch you named never gets the output of a failed run. A resumed run publishes it again.
+5. When a merge cannot be done (a conflict, or it keeps being refused), the run branch is kept and the plugin also creates a visible branch `<run branch>-failed` at the same commit and names it in the error. The run branch is hidden (it does not show in the list of branches) and lakeFS cannot change that flag on an existing branch, hence the visible copy. Merge or delete these branches yourself; no later run uses them.
+6. A run that is killed before it ends (the process or its machine stops) leaves its hidden run branch behind. To list hidden branches, ask the lakeFS API for `show_hidden=true`; delete the ones of runs that are no longer running.
 
 Consequences:
 - Until the merge, the branch you named does not have the output of the run. Anything that reads that branch by name from outside the plugin during the run (another tool, a task using its own lakeFS client) sees the old content. If your pipeline needs that for a directory, switch its option off and commit yourself.
