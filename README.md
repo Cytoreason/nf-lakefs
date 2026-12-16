@@ -228,7 +228,8 @@ Consequences:
 - Until the merge, the branch you named does not have the output of the run. Anything that reads that branch by name from outside the plugin during the run (another tool, a task using its own lakeFS client) sees the old content. If your pipeline needs that for a directory, switch its option off and commit yourself.
 - For a directory whose option is off nothing of this applies: paths are written directly to the branch they name. Several runs can write to one uncommitted branch safely; they should not both commit it.
 - Do not mix the two on one branch: a run that writes directly leaves the branch with uncommitted changes, and the merge of a committing run into it is refused (it is retried a few times, then the run branch is kept and an error is logged).
-- If two runs write different content to the same path, the merge of the second one reports a conflict; its run branch is kept so nothing is lost.
+- If two runs write different content to the same path of an output directory, the merge of the second one reports a conflict; its run branch is kept so nothing is lost.
+- A work directory is merged with lakeFS's `dest-wins` strategy. Runs that share a session id give a task the same work directory, so two of them that run the same task at the same time write the same paths (logs, timestamps differ). The copy already on the branch is kept and the rest of the second run is merged; either copy is a valid run of the task. A branch that holds the output directory too is merged without a strategy.
 
 ### Committing manually
 

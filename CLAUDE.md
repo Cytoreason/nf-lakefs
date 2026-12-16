@@ -15,8 +15,9 @@ Every change, fix or feature, follows these steps in order.
    feature (e.g. `fix/58-unique-run-branch`). Commits use conventional prefixes (`fix:`, `feat:`, `docs:`,
    `test:`, `chore:`).
 3. **Version.** Decide from the issue type, on the branch, before the PR:
-   - Bug → **patch** (`0.8.0` → `0.8.1`).
-   - Feature, or any change of behaviour or configuration users must know about → **minor** (`0.8.1` → `0.9.0`).
+   - Bug → **patch** (`0.8.0` → `0.8.1`), also when fixing it changes behaviour users can see (say so in the PR).
+   - Feature → **minor** (`0.8.1` → `0.9.0`).
+   When it is not clear which one an issue is, ask the user.
    Bump it in **both** `build.gradle` (`version = '…'`) and `validation/nextflow.config` (`id 'nf-lakefs@…'`), and
    describe user-visible behaviour changes in `README.md` in the same PR. Check the latest tag
    (`git ls-remote --tags origin`) so two open PRs don't claim the same version.

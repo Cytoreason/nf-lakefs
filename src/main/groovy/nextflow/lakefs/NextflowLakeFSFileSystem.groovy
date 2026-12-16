@@ -54,6 +54,17 @@ class NextflowLakeFSFileSystem extends FileSystem {
 
     private volatile String runBranch
 
+    /**
+     * How the run branch of a work directory is merged. Runs that share a session id give a task the same work
+     * directory, so two of them that run the same task write the same paths with different content (logs,
+     * timestamps). Either copy is a valid run of the task: the one already on the named branch is kept, and the
+     * rest of the run is still merged.
+     */
+    static final String WORK_DIR_MERGE_STRATEGY = 'dest-wins'
+
+    /** The lakeFS merge strategy for the run branch, or null for a plain merge (a conflict fails it). */
+    volatile String mergeStrategy
+
     static String runBranchName(String sessionId, String ref, String runId) {
         return "nf-${sessionId}-${ref}-${runId}".toString()
     }
@@ -187,7 +198,7 @@ class NextflowLakeFSFileSystem extends FileSystem {
         ApiException last = null
         for (int attempt = 1; attempt <= MERGE_ATTEMPTS; attempt++) {
             try {
-                return client.merge(repository, name, ref, message)
+                return mergeStrategy ? client.merge(repository, name, ref, message, mergeStrategy) : client.merge(repository, name, ref, message)
             }
             catch (ApiException e) {
                 if (isNoChanges(e))

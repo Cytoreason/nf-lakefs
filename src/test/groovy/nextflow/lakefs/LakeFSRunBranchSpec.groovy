@@ -136,6 +136,24 @@ class LakeFSRunBranchSpec extends Specification {
         fs.apiRef() == 'work'
     }
 
+    def 'a run branch with a merge strategy is merged with it'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def fs = fileSystem(client)
+        fs.beginRunBranch(SESSION, RUN_ID)
+        fs.mergeStrategy = NextflowLakeFSFileSystem.WORK_DIR_MERGE_STRATEGY
+
+        when:
+        fs.commitRunBranch('my message')
+
+        then:
+        NextflowLakeFSFileSystem.WORK_DIR_MERGE_STRATEGY == 'dest-wins'
+        1 * client.commit('repo', RUN, 'my message') >> 'commit-1'
+        1 * client.merge('repo', RUN, 'work', 'my message', 'dest-wins') >> 'merge-1'
+        0 * client.merge('repo', RUN, 'work', 'my message')
+        1 * client.deleteBranch('repo', RUN)
+    }
+
     def 'a run that wrote nothing is not an error: nothing to commit or merge, the branch is deleted'() {
         given:
         def client = Mock(LakeFSSDKClient)

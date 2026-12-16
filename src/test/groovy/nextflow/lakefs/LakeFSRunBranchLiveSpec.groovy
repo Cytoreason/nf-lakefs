@@ -34,7 +34,7 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
     @Shared ObjectsApi objectsApi
     @Shared BranchesApi branchesApi
     @Shared String base = 'tmp-runbranch-' + System.currentTimeMillis()
-    @Shared List<String> sessions = (1..5).collect { UUID.randomUUID().toString() }
+    @Shared List<String> sessions = (1..6).collect { UUID.randomUUID().toString() }
 
     ObjectsApi getLakeFSClient() { objectsApi }
 
@@ -157,6 +157,29 @@ class LakeFSRunBranchLiveSpec extends Specification implements LakeFSBaseSpec {
         onBranch(base, "${prefix}/b1.txt")
         onBranch(base, "${prefix}/b2.txt")
         !branchExists(runBranchB)
+    }
+
+    def 'two runs of the same session that run the same task both merge their work dir; the first copy stays'() {
+        given: 'two runs of one session, each with the work dir merge strategy, writing the same task directory'
+        def provider = provider()
+        def prefix = "runbranch-same-task-${System.currentTimeMillis()}"
+        def runA = run(provider, sessions[5])
+        def runB = run(provider, sessions[5])
+        [runA, runB]*.mergeStrategy = NextflowLakeFSFileSystem.WORK_DIR_MERGE_STRATEGY
+        Files.write(new NextflowLakeFSPath(runA, "${prefix}/ab/cdef/.command.log"), 'run a log\n'.bytes)
+        Files.write(new NextflowLakeFSPath(runB, "${prefix}/ab/cdef/.command.log"), 'run b log\n'.bytes)
+        Files.write(new NextflowLakeFSPath(runB, "${prefix}/12/3456/out.txt"), 'only b\n'.bytes)
+        runA.mergeRetryDelayMillis = 1
+        runB.mergeRetryDelayMillis = 1
+
+        when:
+        runA.commitRunBranch('run a')
+        runB.commitRunBranch('run b')
+
+        then: 'no conflict: the copy already merged stays, the rest of run b is merged'
+        noExceptionThrown()
+        objectsApi.getObject(REPO, base, "${prefix}/ab/cdef/.command.log").execute().text == 'run a log\n'
+        onBranch(base, "${prefix}/12/3456/out.txt")
     }
 
     def 'a merge that cannot be done leaves a visible branch with the work of the run'() {
