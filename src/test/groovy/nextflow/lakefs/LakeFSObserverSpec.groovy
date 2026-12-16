@@ -127,6 +127,16 @@ class LakeFSObserverSpec extends Specification {
     // ---- autoCommit runs on a private branch (see LakeFSRunBranchSpec) ----
 
     private static final String SESSION_ID = '11111111-2222-3333-4444-555555555555'
+    private static final String RUN_ID = 'r1r2r3r4'
+
+    private static String runBranch(String branch) { "nf-${SESSION_ID}-${branch}-${RUN_ID}".toString() }
+
+    /** An observer whose run id is known, so run branch names can be checked. */
+    private static LakeFSObserver observerWith(boolean commitOutputDir, boolean commitWorkDir) {
+        def observer = new LakeFSObserver(commitOutputDir, commitWorkDir)
+        observer.runId = RUN_ID
+        return observer
+    }
 
     private NextflowLakeFSPath pathOn(NextflowLakeFSFileSystemProvider provider, String repository, String branch, String objectPath = '') {
         return new NextflowLakeFSPath(fileSystemFor(provider, repository, branch), objectPath)
@@ -159,15 +169,13 @@ class LakeFSObserverSpec extends Specification {
         }
 
         when:
-        new LakeFSObserver(true, true).onFlowCreate(session)
+        observerWith(true, true).onFlowCreate(session)
 
         then:
-        1 * client.branchExists('repo', "nf-${SESSION_ID}-out") >> false
-        1 * client.createHiddenBranch('repo', "nf-${SESSION_ID}-out", 'out')
-        1 * client.branchExists('repo', "nf-${SESSION_ID}-work") >> false
-        1 * client.createHiddenBranch('repo', "nf-${SESSION_ID}-work", 'work')
-        fileSystemFor(provider, 'repo', 'out').apiRef() == "nf-${SESSION_ID}-out"
-        fileSystemFor(provider, 'repo', 'work').apiRef() == "nf-${SESSION_ID}-work"
+        1 * client.createHiddenBranch('repo', runBranch('out'), 'out')
+        1 * client.createHiddenBranch('repo', runBranch('work'), 'work')
+        fileSystemFor(provider, 'repo', 'out').apiRef() == runBranch('out')
+        fileSystemFor(provider, 'repo', 'work').apiRef() == runBranch('work')
     }
 
     def 'an output dir and a work dir on the same branch share one run branch, finished once'() {
@@ -182,18 +190,17 @@ class LakeFSObserverSpec extends Specification {
             getBucketDir() >> null
             getWorkDir() >> pathOn(provider, 'repo', 'main', 'work')
         }
-        def observer = new LakeFSObserver(true, true)
+        def observer = observerWith(true, true)
 
         when:
         observer.onFlowCreate(session)
         observer.onFlowComplete()
 
         then:
-        1 * client.branchExists('repo', "nf-${SESSION_ID}-main") >> false
-        1 * client.createHiddenBranch('repo', "nf-${SESSION_ID}-main", 'main')
-        1 * client.commit('repo', "nf-${SESSION_ID}-main", 'hello') >> 'c'
-        1 * client.merge('repo', "nf-${SESSION_ID}-main", 'main', 'hello') >> 'm'
-        1 * client.deleteBranch('repo', "nf-${SESSION_ID}-main")
+        1 * client.createHiddenBranch('repo', runBranch('main'), 'main')
+        1 * client.commit('repo', runBranch('main'), 'hello') >> 'c'
+        1 * client.merge('repo', runBranch('main'), 'main', 'hello') >> 'm'
+        1 * client.deleteBranch('repo', runBranch('main'))
         0 * client.commit('repo', 'main', _)
     }
 
@@ -201,7 +208,6 @@ class LakeFSObserverSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def provider = providerWith(client)
-        client.branchExists(*_) >> false
         def session = Mock(Session) {
             getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
             getUniqueId() >> UUID.fromString(SESSION_ID)
@@ -209,51 +215,152 @@ class LakeFSObserverSpec extends Specification {
             getOutputDir() >> pathOn(provider, 'repo', 'out')
             getBucketDir() >> pathOn(provider, 'repo', 'work', 'runs/x')
         }
-        def observer = new LakeFSObserver(true, true)
+        def observer = observerWith(true, true)
         observer.onFlowCreate(session)
 
         when:
         observer.onFlowComplete()
 
         then:
-        1 * client.commit('repo', "nf-${SESSION_ID}-out", 'hello') >> 'c1'
-        1 * client.merge('repo', "nf-${SESSION_ID}-out", 'out', 'hello') >> 'm1'
-        1 * client.deleteBranch('repo', "nf-${SESSION_ID}-out")
-        1 * client.commit('repo', "nf-${SESSION_ID}-work", 'hello') >> 'c2'
-        1 * client.merge('repo', "nf-${SESSION_ID}-work", 'work', 'hello') >> 'm2'
-        1 * client.deleteBranch('repo', "nf-${SESSION_ID}-work")
+        1 * client.commit('repo', runBranch('out'), 'hello') >> 'c1'
+        1 * client.merge('repo', runBranch('out'), 'out', 'hello') >> 'm1'
+        1 * client.deleteBranch('repo', runBranch('out'))
+        1 * client.commit('repo', runBranch('work'), 'hello') >> 'c2'
+        1 * client.merge('repo', runBranch('work'), 'work', 'hello') >> 'm2'
+        1 * client.deleteBranch('repo', runBranch('work'))
     }
 
-    def 'a failed run keeps its run branches, nothing is committed or merged'() {
+    def 'a failed run merges its work dir and discards its output dir'() {
         given:
         def client = Mock(LakeFSSDKClient)
         def provider = providerWith(client)
-        client.branchExists(*_) >> false
-        client.hasUncommittedChanges(*_) >> true   // the run wrote something
         def session = Mock(Session) {
             getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
             getUniqueId() >> UUID.fromString(SESSION_ID)
             isSuccess() >> false
             getOutputDir() >> pathOn(provider, 'repo', 'out')
+            getBucketDir() >> pathOn(provider, 'repo', 'work')
         }
-        def observer = new LakeFSObserver(true, true)
+        def observer = observerWith(true, true)
         observer.onFlowCreate(session)
 
         when:
         observer.onFlowComplete()
 
         then:
+        1 * client.commit('repo', runBranch('work'), 'hello (failed run)') >> 'c'
+        1 * client.merge('repo', runBranch('work'), 'work', 'hello (failed run)') >> 'm'
+        1 * client.deleteBranch('repo', runBranch('work'))
+        1 * client.deleteBranch('repo', runBranch('out'))
+        0 * client.commit('repo', runBranch('out'), _)
+        0 * client.merge('repo', _, 'out', _)
+        !fileSystemFor(provider, 'repo', 'out').hasRunBranch()
+        !fileSystemFor(provider, 'repo', 'work').hasRunBranch()
+    }
+
+    def 'a failed run whose output and work dir share a branch discards it'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerWith(client)
+        def session = Mock(Session) {
+            getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
+            getUniqueId() >> UUID.fromString(SESSION_ID)
+            isSuccess() >> false
+            getOutputDir() >> pathOn(provider, 'repo', 'main', 'results')
+            getBucketDir() >> pathOn(provider, 'repo', 'main', 'work')
+        }
+        def observer = observerWith(commitOutputDir, true)
+        observer.onFlowCreate(session)
+
+        when:
+        observer.onFlowComplete()
+
+        then:
+        1 * client.deleteBranch('repo', runBranch('main'))
         0 * client.commit(*_)
         0 * client.merge(*_)
-        0 * client.deleteBranch(*_)
-        fileSystemFor(provider, 'repo', 'out').hasRunBranch()
+
+        where: 'also when only the work dir is committed: the output dir is on that branch'
+        commitOutputDir << [true, false]
+    }
+
+    def 'a failed run whose work dir cannot be merged keeps it visible and does not throw'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerWith(client)
+        def session = Mock(Session) {
+            getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
+            getUniqueId() >> UUID.fromString(SESSION_ID)
+            isSuccess() >> false
+            getOutputDir() >> Paths.get('/tmp/out')
+            getBucketDir() >> pathOn(provider, 'repo', 'work')
+        }
+        def observer = observerWith(false, true)
+        observer.onFlowCreate(session)
+        fileSystemFor(provider, 'repo', 'work').mergeRetryDelayMillis = 1
+
+        when:
+        observer.onFlowComplete()
+
+        then:
+        1 * client.commit('repo', runBranch('work'), 'hello (failed run)') >> 'c'
+        _ * client.merge('repo', runBranch('work'), 'work', _) >> { throw new io.lakefs.clients.sdk.ApiException(409, 'conflict') }
+        _ * client.branchExists('repo', runBranch('work') + '-failed') >> false
+        1 * client.createBranch('repo', runBranch('work') + '-failed', runBranch('work'))
+        0 * client.deleteBranch('repo', runBranch('work'))
+        noExceptionThrown()
+    }
+
+    def 'a failed run that wrote nothing to its work dir deletes the run branch quietly'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerWith(client)
+        def noChanges = { new io.lakefs.clients.sdk.ApiException(400, 'Bad Request', [:], '{"message":"commit: no changes"}') }
+        def session = Mock(Session) {
+            getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
+            getUniqueId() >> UUID.fromString(SESSION_ID)
+            isSuccess() >> false
+            getOutputDir() >> Paths.get('/tmp/out')
+            getBucketDir() >> pathOn(provider, 'repo', 'work')
+        }
+        def observer = observerWith(false, true)
+        observer.onFlowCreate(session)
+
+        when:
+        observer.onFlowComplete()
+
+        then:
+        1 * client.commit('repo', runBranch('work'), 'hello (failed run)') >> { throw noChanges() }
+        1 * client.merge('repo', runBranch('work'), 'work', 'hello (failed run)') >> { throw noChanges() }
+        1 * client.deleteBranch('repo', runBranch('work'))
+        noExceptionThrown()
+    }
+
+    def 'every run branch of one run carries the same run id'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerWith(client)
+        def session = Mock(Session) {
+            getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
+            getUniqueId() >> UUID.fromString(SESSION_ID)
+            getOutputDir() >> pathOn(provider, 'repo', 'out')
+            getBucketDir() >> pathOn(provider, 'repo', 'work')
+        }
+        def observer = new LakeFSObserver(true, true)
+
+        when:
+        observer.onFlowCreate(session)
+
+        then:
+        observer.runId ==~ /[0-9a-f]{8}/
+        fileSystemFor(provider, 'repo', 'out').apiRef() == "nf-${SESSION_ID}-out-${observer.runId}"
+        fileSystemFor(provider, 'repo', 'work').apiRef() == "nf-${SESSION_ID}-work-${observer.runId}"
     }
 
     def 'a failure to finish one run branch does not stop the other'() {
         given:
         def client = Mock(LakeFSSDKClient)
         def provider = providerWith(client)
-        client.branchExists(*_) >> false
         def session = Mock(Session) {
             getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
             getUniqueId() >> UUID.fromString(SESSION_ID)
@@ -261,16 +368,16 @@ class LakeFSObserverSpec extends Specification {
             getOutputDir() >> pathOn(provider, 'repo', 'out')
             getBucketDir() >> pathOn(provider, 'repo', 'work')
         }
-        def observer = new LakeFSObserver(true, true)
+        def observer = observerWith(true, true)
         observer.onFlowCreate(session)
 
         when:
         observer.onFlowComplete()
 
         then:
-        1 * client.commit('repo', "nf-${SESSION_ID}-out", 'hello') >> { throw new io.lakefs.clients.sdk.ApiException(500, 'boom') }
-        1 * client.commit('repo', "nf-${SESSION_ID}-work", 'hello') >> 'c2'
-        1 * client.merge('repo', "nf-${SESSION_ID}-work", 'work', 'hello') >> 'm2'
+        1 * client.commit('repo', runBranch('out'), 'hello') >> { throw new io.lakefs.clients.sdk.ApiException(500, 'boom') }
+        1 * client.commit('repo', runBranch('work'), 'hello') >> 'c2'
+        1 * client.merge('repo', runBranch('work'), 'work', 'hello') >> 'm2'
         noExceptionThrown()
     }
 
@@ -280,7 +387,6 @@ class LakeFSObserverSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def provider = providerWith(client)
-        client.branchExists(*_) >> false
         def session = Mock(Session) {
             getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
             getUniqueId() >> UUID.fromString(SESSION_ID)
@@ -289,7 +395,7 @@ class LakeFSObserverSpec extends Specification {
         }
 
         when:
-        new LakeFSObserver(output, workDir).onFlowCreate(session)
+        observerWith(output, workDir).onFlowCreate(session)
 
         then:
         fileSystemFor(provider, 'repo', 'out').hasRunBranch() == ('out' in expected)
@@ -307,7 +413,6 @@ class LakeFSObserverSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def provider = providerWith(client)
-        client.branchExists(*_) >> false
         def session = Mock(Session) {
             getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
             getUniqueId() >> UUID.fromString(SESSION_ID)
@@ -315,15 +420,15 @@ class LakeFSObserverSpec extends Specification {
             getOutputDir() >> pathOn(provider, 'repo', 'out')
             getBucketDir() >> pathOn(provider, 'repo', 'work')
         }
-        def observer = new LakeFSObserver(false, true)
+        def observer = observerWith(false, true)
         observer.onFlowCreate(session)
 
         when:
         observer.onFlowComplete()
 
         then:
-        1 * client.commit('repo', "nf-${SESSION_ID}-work", 'hello') >> 'c'
-        1 * client.merge('repo', "nf-${SESSION_ID}-work", 'work', 'hello') >> 'm'
+        1 * client.commit('repo', runBranch('work'), 'hello') >> 'c'
+        1 * client.merge('repo', runBranch('work'), 'work', 'hello') >> 'm'
         0 * client.commit('repo', { it.endsWith('out') }, _)
         0 * client.merge('repo', _, 'out', _)
     }
@@ -332,7 +437,6 @@ class LakeFSObserverSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def provider = providerWith(client)
-        client.branchExists(*_) >> false
         def session = Mock(Session) {
             getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
             getUniqueId() >> UUID.fromString(SESSION_ID)
@@ -340,15 +444,15 @@ class LakeFSObserverSpec extends Specification {
             getOutputDir() >> pathOn(provider, 'repo', 'main', 'results')
             getBucketDir() >> pathOn(provider, 'repo', 'main', 'work')
         }
-        def observer = new LakeFSObserver(false, true)
+        def observer = observerWith(false, true)
         observer.onFlowCreate(session)
 
         when:
         observer.onFlowComplete()
 
         then:
-        1 * client.commit('repo', "nf-${SESSION_ID}-main", 'hello') >> 'c'
-        1 * client.merge('repo', "nf-${SESSION_ID}-main", 'main', 'hello') >> 'm'
+        1 * client.commit('repo', runBranch('main'), 'hello') >> 'c'
+        1 * client.merge('repo', runBranch('main'), 'main', 'hello') >> 'm'
     }
 
     def 'a branch that has nothing to commit is not an error'() {
@@ -360,7 +464,7 @@ class LakeFSObserverSpec extends Specification {
             isSuccess() >> true
             getOutputDir() >> pathOn(provider, 'repo', 'out')
         }
-        def observer = new LakeFSObserver(true, true)
+        def observer = observerWith(true, true)
         observer.onFlowCreate(session)
 
         when:
@@ -369,32 +473,5 @@ class LakeFSObserverSpec extends Specification {
         then:
         1 * client.commit('repo', 'out', 'hello') >> { throw new io.lakefs.clients.sdk.ApiException(400, 'Bad Request', [:], '{"message":"commit: no changes"}') }
         noExceptionThrown()
-    }
-
-    def 'a failed run that wrote nothing deletes its run branches'() {
-        given:
-        def client = Mock(LakeFSSDKClient)
-        def provider = providerWith(client)
-        client.branchExists(*_) >> false
-        def session = Mock(Session) {
-            getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
-            getUniqueId() >> UUID.fromString(SESSION_ID)
-            isSuccess() >> false
-            getOutputDir() >> pathOn(provider, 'repo', 'out')
-            getBucketDir() >> pathOn(provider, 'repo', 'work')
-        }
-        def observer = new LakeFSObserver(true, true)
-        observer.onFlowCreate(session)
-
-        when:
-        observer.onFlowComplete()
-
-        then:
-        _ * client.hasUncommittedChanges(*_) >> false
-        _ * client.hasChangesSince(*_) >> false
-        1 * client.deleteBranch('repo', "nf-${SESSION_ID}-out")
-        1 * client.deleteBranch('repo', "nf-${SESSION_ID}-work")
-        0 * client.commit(*_)
-        0 * client.merge(*_)
     }
 }
