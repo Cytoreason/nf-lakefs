@@ -197,7 +197,20 @@ class LakeFSSDKClient {
      * @return the reference of the merge commit
      */
     String merge(String repo, String sourceRef, String destinationBranch, String message) {
-        def result = refsApi.mergeIntoBranch(repo, sourceRef, destinationBranch).merge(new Merge().message(message)).execute()
+        return merge(repo, sourceRef, destinationBranch, message, null)
+    }
+
+    /**
+     * Merges a reference into a branch with a lakeFS merge strategy for conflicts (`dest-wins`, `source-wins`),
+     * or none (a conflict fails the merge) when null.
+     *
+     * @return the reference of the merge commit
+     */
+    String merge(String repo, String sourceRef, String destinationBranch, String message, String strategy) {
+        final Merge merge = new Merge().message(message)
+        if (strategy)
+            merge.strategy(strategy)
+        def result = refsApi.mergeIntoBranch(repo, sourceRef, destinationBranch).merge(merge).execute()
         log.info("Merged '$sourceRef' into branch '$destinationBranch' in repository '$repo': ${result.reference}")
         return result.reference
     }

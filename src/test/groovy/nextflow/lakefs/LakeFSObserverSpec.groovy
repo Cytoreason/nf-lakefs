@@ -226,7 +226,7 @@ class LakeFSObserverSpec extends Specification {
         1 * client.merge('repo', runBranch('out'), 'out', 'hello') >> 'm1'
         1 * client.deleteBranch('repo', runBranch('out'))
         1 * client.commit('repo', runBranch('work'), 'hello') >> 'c2'
-        1 * client.merge('repo', runBranch('work'), 'work', 'hello') >> 'm2'
+        1 * client.merge('repo', runBranch('work'), 'work', 'hello', 'dest-wins') >> 'm2'
         1 * client.deleteBranch('repo', runBranch('work'))
     }
 
@@ -249,7 +249,7 @@ class LakeFSObserverSpec extends Specification {
 
         then:
         1 * client.commit('repo', runBranch('work'), 'hello (failed run)') >> 'c'
-        1 * client.merge('repo', runBranch('work'), 'work', 'hello (failed run)') >> 'm'
+        1 * client.merge('repo', runBranch('work'), 'work', 'hello (failed run)', 'dest-wins') >> 'm'
         1 * client.deleteBranch('repo', runBranch('work'))
         1 * client.deleteBranch('repo', runBranch('out'))
         0 * client.commit('repo', runBranch('out'), _)
@@ -304,7 +304,7 @@ class LakeFSObserverSpec extends Specification {
 
         then:
         1 * client.commit('repo', runBranch('work'), 'hello (failed run)') >> 'c'
-        _ * client.merge('repo', runBranch('work'), 'work', _) >> { throw new io.lakefs.clients.sdk.ApiException(409, 'conflict') }
+        _ * client.merge('repo', runBranch('work'), 'work', _, 'dest-wins') >> { throw new io.lakefs.clients.sdk.ApiException(409, 'conflict') }
         _ * client.branchExists('repo', runBranch('work') + '-failed') >> false
         1 * client.createBranch('repo', runBranch('work') + '-failed', runBranch('work'))
         0 * client.deleteBranch('repo', runBranch('work'))
@@ -331,7 +331,7 @@ class LakeFSObserverSpec extends Specification {
 
         then:
         1 * client.commit('repo', runBranch('work'), 'hello (failed run)') >> { throw noChanges() }
-        1 * client.merge('repo', runBranch('work'), 'work', 'hello (failed run)') >> { throw noChanges() }
+        1 * client.merge('repo', runBranch('work'), 'work', 'hello (failed run)', 'dest-wins') >> { throw noChanges() }
         1 * client.deleteBranch('repo', runBranch('work'))
         noExceptionThrown()
     }
@@ -357,6 +357,43 @@ class LakeFSObserverSpec extends Specification {
         fileSystemFor(provider, 'repo', 'work').apiRef() == "nf-${SESSION_ID}-work-${observer.runId}"
     }
 
+    def 'a work dir run branch merges with dest-wins, an output dir run branch with a plain merge'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerWith(client)
+        def session = Mock(Session) {
+            getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
+            getUniqueId() >> UUID.fromString(SESSION_ID)
+            getOutputDir() >> pathOn(provider, 'repo', 'out')
+            getBucketDir() >> pathOn(provider, 'repo', 'work')
+        }
+
+        when:
+        observerWith(true, true).onFlowCreate(session)
+
+        then:
+        fileSystemFor(provider, 'repo', 'work').mergeStrategy == 'dest-wins'
+        fileSystemFor(provider, 'repo', 'out').mergeStrategy == null
+    }
+
+    def 'a branch holding the output dir and the work dir merges with a plain merge'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerWith(client)
+        def session = Mock(Session) {
+            getParams() >> new ScriptBinding.ParamsMap([lakefs_commit_message: 'hello'])
+            getUniqueId() >> UUID.fromString(SESSION_ID)
+            getOutputDir() >> pathOn(provider, 'repo', 'main', 'results')
+            getBucketDir() >> pathOn(provider, 'repo', 'main', 'work')
+        }
+
+        when:
+        observerWith(true, true).onFlowCreate(session)
+
+        then:
+        fileSystemFor(provider, 'repo', 'main').mergeStrategy == null
+    }
+
     def 'a failure to finish one run branch does not stop the other'() {
         given:
         def client = Mock(LakeFSSDKClient)
@@ -377,7 +414,7 @@ class LakeFSObserverSpec extends Specification {
         then:
         1 * client.commit('repo', runBranch('out'), 'hello') >> { throw new io.lakefs.clients.sdk.ApiException(500, 'boom') }
         1 * client.commit('repo', runBranch('work'), 'hello') >> 'c2'
-        1 * client.merge('repo', runBranch('work'), 'work', 'hello') >> 'm2'
+        1 * client.merge('repo', runBranch('work'), 'work', 'hello', 'dest-wins') >> 'm2'
         noExceptionThrown()
     }
 
@@ -428,7 +465,7 @@ class LakeFSObserverSpec extends Specification {
 
         then:
         1 * client.commit('repo', runBranch('work'), 'hello') >> 'c'
-        1 * client.merge('repo', runBranch('work'), 'work', 'hello') >> 'm'
+        1 * client.merge('repo', runBranch('work'), 'work', 'hello', 'dest-wins') >> 'm'
         0 * client.commit('repo', { it.endsWith('out') }, _)
         0 * client.merge('repo', _, 'out', _)
     }

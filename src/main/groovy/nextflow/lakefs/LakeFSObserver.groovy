@@ -67,6 +67,8 @@ class LakeFSObserver implements TraceObserverV2 {
             final fileSystem = (NextflowLakeFSFileSystem) dir.getFileSystem()
             try {
                 fileSystem.beginRunBranch(sessionId, runId)
+                if (!holdsOutput(dir))
+                    fileSystem.mergeStrategy = NextflowLakeFSFileSystem.WORK_DIR_MERGE_STRATEGY
                 log.info("lakeFS auto-commit: lakefs://${dir.repository()}/${dir.ref()} is written on the run branch '${fileSystem.apiRef()}' and merged when the workflow succeeds")
             }
             catch (Exception e) {
