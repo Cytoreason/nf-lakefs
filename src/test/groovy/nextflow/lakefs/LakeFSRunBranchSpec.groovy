@@ -12,7 +12,8 @@ import spock.lang.Specification
 class LakeFSRunBranchSpec extends Specification {
 
     private static final String SESSION = '11111111-2222-3333-4444-555555555555'
-    private static final String RUN = 'nf-' + SESSION + '-work'
+    private static final String RUN_ID = '0a1b2c3d'
+    private static final String RUN = 'nf-' + SESSION + '-work-' + RUN_ID
 
     private NextflowLakeFSFileSystemProvider provider(LakeFSSDKClient client) {
         def provider = new NextflowLakeFSFileSystemProvider()
@@ -25,9 +26,18 @@ class LakeFSRunBranchSpec extends Specification {
         new NextflowLakeFSFileSystem(provider(client), URI.create("lakefs://repo/${ref}"), 'repo', ref)
     }
 
-    def 'the run branch name is made of the session and the named branch'() {
+    def 'the run branch name is made of the session, the named branch and the run id'() {
         expect:
-        NextflowLakeFSFileSystem.runBranchName(SESSION, 'work') == RUN
+        NextflowLakeFSFileSystem.runBranchName(SESSION, 'work', RUN_ID) == RUN
+    }
+
+    def 'a new run id is 8 hex characters and differs between runs'() {
+        when:
+        def ids = (1..20).collect { NextflowLakeFSFileSystem.newRunId() }
+
+        then:
+        ids.every { it ==~ /[0-9a-f]{8}/ }
+        ids.toSet().size() == 20
     }
 
     def 'without a run branch the lakeFS calls use the named branch'() {
@@ -46,10 +56,10 @@ class LakeFSRunBranchSpec extends Specification {
         def fs = fileSystem(client)
 
         when:
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         then:
-        1 * client.branchExists('repo', RUN) >> false
+        0 * client.branchExists(*_)
         1 * client.createHiddenBranch('repo', RUN, 'work')
         fs.hasRunBranch()
         fs.apiRef() == RUN
@@ -62,18 +72,35 @@ class LakeFSRunBranchSpec extends Specification {
         path.toUriString() == 'lakefs://repo/work/a/b.txt'
     }
 
-    def 'a run branch that exists (a resumed run) is used as it is'() {
+    def 'a run branch that already exists is an error, the lakeFS calls stay on the named branch'() {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
 
         when:
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         then:
-        1 * client.branchExists('repo', RUN) >> true
-        0 * client.createHiddenBranch(*_)
-        fs.apiRef() == RUN
+        1 * client.createHiddenBranch('repo', RUN, 'work') >> { throw new ApiException(409, 'branch already exists') }
+        thrown(ApiException)
+        !fs.hasRunBranch()
+        fs.apiRef() == 'work'
+    }
+
+    def 'two runs of the same session on the same branch get different run branches'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def runA = fileSystem(client)
+        def runB = fileSystem(client)
+
+        when:
+        runA.beginRunBranch(SESSION, 'aaaaaaaa')
+        runB.beginRunBranch(SESSION, 'bbbbbbbb')
+
+        then:
+        1 * client.createHiddenBranch('repo', "nf-${SESSION}-work-aaaaaaaa", 'work')
+        1 * client.createHiddenBranch('repo', "nf-${SESSION}-work-bbbbbbbb", 'work')
+        runA.apiRef() != runB.apiRef()
     }
 
     def 'beginning twice does it once'() {
@@ -82,34 +109,18 @@ class LakeFSRunBranchSpec extends Specification {
         def fs = fileSystem(client)
 
         when:
-        fs.beginRunBranch(SESSION)
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         then:
-        1 * client.branchExists('repo', RUN) >> false
         1 * client.createHiddenBranch('repo', RUN, 'work')
-    }
-
-    def 'another run creating the same branch at the same moment is not an error'() {
-        given:
-        def client = Mock(LakeFSSDKClient)
-        def fs = fileSystem(client)
-
-        when:
-        fs.beginRunBranch(SESSION)
-
-        then:
-        1 * client.branchExists('repo', RUN) >> false
-        1 * client.createHiddenBranch('repo', RUN, 'work') >> { throw new ApiException(409, 'branch already exists') }
-        fs.apiRef() == RUN
     }
 
     def 'finishing commits the run branch, merges it into the named branch and deletes it'() {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         def result = fs.commitRunBranch('my message')
@@ -129,8 +140,7 @@ class LakeFSRunBranchSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         def result = fs.commitRunBranch('my message')
@@ -147,8 +157,7 @@ class LakeFSRunBranchSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         def result = fs.commitRunBranch('my message')
@@ -165,8 +174,7 @@ class LakeFSRunBranchSpec extends Specification {
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
         fs.mergeRetryDelayMillis = 1
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
         int calls = 0
 
         when:
@@ -187,8 +195,7 @@ class LakeFSRunBranchSpec extends Specification {
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
         fs.mergeRetryDelayMillis = 1
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         fs.commitRunBranch('my message')
@@ -216,9 +223,8 @@ class LakeFSRunBranchSpec extends Specification {
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
         fs.mergeRetryDelayMillis = 1
-        client.branchExists('repo', RUN) >> true
         client.branchExists('repo', FAILED) >> false
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         fs.commitRunBranch('my message')
@@ -239,9 +245,8 @@ class LakeFSRunBranchSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
         client.branchExists('repo', FAILED) >> false
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         fs.commitRunBranch('my message')
@@ -258,9 +263,8 @@ class LakeFSRunBranchSpec extends Specification {
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
         fs.mergeRetryDelayMillis = 1
-        client.branchExists('repo', RUN) >> true
         client.branchExists('repo', FAILED) >> false
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         fs.commitRunBranch('my message')
@@ -280,9 +284,8 @@ class LakeFSRunBranchSpec extends Specification {
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
         fs.mergeRetryDelayMillis = 1
-        client.branchExists('repo', RUN) >> true
         client.branchExists('repo', FAILED) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         fs.commitRunBranch('my message')
@@ -298,9 +301,8 @@ class LakeFSRunBranchSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
         client.branchExists('repo', FAILED) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         def result = fs.commitRunBranch('my message')
@@ -317,9 +319,8 @@ class LakeFSRunBranchSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
         client.branchExists('repo', FAILED) >> false
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         fs.commitRunBranch('my message')
@@ -335,8 +336,7 @@ class LakeFSRunBranchSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         fs.commitRunBranch('my message')
@@ -349,78 +349,42 @@ class LakeFSRunBranchSpec extends Specification {
         fs.hasRunBranch()
     }
 
-    // ---- a failed run that wrote nothing does not leave its run branch behind ----
+    // ---- a failed run's run branch is discarded (never reused by a later run) ----
 
-    def 'a run branch with nothing of its own is deleted when the run failed'() {
+    def 'a failed run discards its run branch without committing or merging'() {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
-        def deleted = fs.discardRunBranchIfEmpty()
+        def deleted = fs.discardRunBranch()
 
         then:
-        1 * client.hasUncommittedChanges('repo', RUN) >> false
-        1 * client.hasChangesSince('repo', 'work', RUN) >> false
         1 * client.deleteBranch('repo', RUN)
+        0 * client.commit(*_)
+        0 * client.merge(*_)
+        0 * client.hasUncommittedChanges(*_)
+        0 * client.hasChangesSince(*_)
         deleted
         !fs.hasRunBranch()
         fs.apiRef() == 'work'
     }
 
-    def 'a run branch with uncommitted work is kept'() {
+    def 'a run branch that cannot be deleted is kept, without an error'() {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
-        def deleted = fs.discardRunBranchIfEmpty()
+        def deleted = fs.discardRunBranch()
 
         then:
-        1 * client.hasUncommittedChanges('repo', RUN) >> true
-        0 * client.deleteBranch(*_)
-        !deleted
-        fs.hasRunBranch()
-    }
-
-    def 'a run branch with commits of its own (an earlier attempt) is kept'() {
-        given:
-        def client = Mock(LakeFSSDKClient)
-        def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
-
-        when:
-        def deleted = fs.discardRunBranchIfEmpty()
-
-        then:
-        1 * client.hasUncommittedChanges('repo', RUN) >> false
-        1 * client.hasChangesSince('repo', 'work', RUN) >> true
-        0 * client.deleteBranch(*_)
-        !deleted
-        fs.hasRunBranch()
-    }
-
-    def 'a run branch is kept when it cannot be checked'() {
-        given:
-        def client = Mock(LakeFSSDKClient)
-        def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
-
-        when:
-        def deleted = fs.discardRunBranchIfEmpty()
-
-        then:
-        1 * client.hasUncommittedChanges('repo', RUN) >> { throw new ApiException(500, 'boom') }
-        0 * client.deleteBranch(*_)
-        !deleted
-        fs.hasRunBranch()
+        1 * client.deleteBranch('repo', RUN) >> { throw new ApiException(500, 'boom') }
         noExceptionThrown()
+        !deleted
+        fs.hasRunBranch()
     }
 
     def 'without a run branch there is nothing to discard'() {
@@ -428,8 +392,12 @@ class LakeFSRunBranchSpec extends Specification {
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
 
-        expect:
-        !fs.discardRunBranchIfEmpty()
+        when:
+        def deleted = fs.discardRunBranch()
+
+        then:
+        !deleted
+        0 * client.deleteBranch(*_)
     }
 
     // ---- the provider sends its lakeFS calls to the run branch ----
@@ -443,8 +411,7 @@ class LakeFSRunBranchSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
         def provider = fs.provider()
         def path = new NextflowLakeFSPath(fs, 'a/b.txt')
 
@@ -467,9 +434,8 @@ class LakeFSRunBranchSpec extends Specification {
         def provider = provider(client)
         def workFs = new NextflowLakeFSFileSystem(provider, URI.create('lakefs://repo/work'), 'repo', 'work')
         def outFs = new NextflowLakeFSFileSystem(provider, URI.create('lakefs://repo/out'), 'repo', 'out')
-        client.branchExists('repo', _) >> true
-        workFs.beginRunBranch(SESSION)
-        outFs.beginRunBranch(SESSION)
+        workFs.beginRunBranch(SESSION, RUN_ID)
+        outFs.beginRunBranch(SESSION, RUN_ID)
         def source = new NextflowLakeFSPath(workFs, 'w/x.txt')
         def target = new NextflowLakeFSPath(outFs, 'published/x.txt')
 
@@ -479,16 +445,15 @@ class LakeFSRunBranchSpec extends Specification {
         then:
         _ * client.getRepositoryStorageNamespace('repo') >> 'gs://repo-bucket/ns'
         _ * client.getPathStats('repo', RUN, 'w/x.txt', *_) >> stats('w/x.txt')
-        1 * client.copyObject('repo', RUN, 'w/x.txt', 'nf-' + SESSION + '-out', 'published/x.txt')
+        1 * client.copyObject('repo', RUN, 'w/x.txt', 'nf-' + SESSION + '-out-' + RUN_ID, 'published/x.txt')
     }
 
     def 'two paths of the same named branch are the same file, with or without a run branch'() {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
         def before = new NextflowLakeFSPath(fs, 'a/b.txt')
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
         def after = new NextflowLakeFSPath(fs, 'a/b.txt')
 
         expect:
@@ -503,8 +468,7 @@ class LakeFSRunBranchSpec extends Specification {
         given:
         def client = Mock(LakeFSSDKClient)
         def fs = fileSystem(client)
-        client.branchExists('repo', RUN) >> true
-        fs.beginRunBranch(SESSION)
+        fs.beginRunBranch(SESSION, RUN_ID)
 
         when:
         def result = LakeFSCommitSupport.commit(new NextflowLakeFSPath(fs, 'x'), 'msg')

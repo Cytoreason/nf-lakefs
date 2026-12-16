@@ -42,9 +42,11 @@ class NextflowLakeFSFileSystem extends FileSystem {
     // Several runs that share a branch and commit it interfere: a commit takes everything on the branch (the
     // half-written work of the other runs too), concurrent commits collide, and lakeFS refuses to merge into a
     // branch that has uncommitted changes. So a run that commits works on a hidden branch of its own, created from
-    // the branch the pipeline named, and at the end that branch is committed, merged into the named one and
-    // deleted. Paths keep the named branch (their URI, equality and hash do not change, which Nextflow's resume
-    // relies on); only the lakeFS calls go to the run branch, through {@link #apiRef()}.
+    // the branch the pipeline named, and at the end that branch is merged into the named one or discarded, and
+    // deleted. The run branch belongs to one run only: its name carries a random run id, because several runs may
+    // share a session id (`-resume <id>` for a shared cache), and it is never looked up or reused by a later run.
+    // Paths keep the named branch (their URI, equality and hash do not change, which Nextflow's resume relies on);
+    // only the lakeFS calls go to the run branch, through {@link #apiRef()}.
 
     static final int MERGE_ATTEMPTS = 5
     /** Wait before a merge is tried again, multiplied by the attempt number. */
@@ -52,8 +54,13 @@ class NextflowLakeFSFileSystem extends FileSystem {
 
     private volatile String runBranch
 
-    static String runBranchName(String sessionId, String ref) {
-        return "nf-${sessionId}-${ref}".toString()
+    static String runBranchName(String sessionId, String ref, String runId) {
+        return "nf-${sessionId}-${ref}-${runId}".toString()
+    }
+
+    /** A new run id: 8 random lowercase hex characters. */
+    static String newRunId() {
+        return UUID.randomUUID().toString().replace('-', '').substring(0, 8)
     }
 
     /** The branch (or ref) the lakeFS calls of this file system go to. */
@@ -66,26 +73,14 @@ class NextflowLakeFSFileSystem extends FileSystem {
     }
 
     /**
-     * Work on the run branch of this session from now on. It is created from the named branch, or found when the
-     * run is a resumed one (a failed run keeps its branch).
+     * Work on a run branch of this run from now on, created from the named branch. It is never an existing branch:
+     * a name that is taken (lakeFS answers 409) is an error, and the lakeFS calls stay on the named branch.
      */
-    synchronized void beginRunBranch(String sessionId) {
+    synchronized void beginRunBranch(String sessionId, String runId) {
         if (runBranch != null)
             return
-        final String name = runBranchName(sessionId, ref)
-        final client = provider.lakeFSClient
-        if (!client.branchExists(repository, name)) {
-            try {
-                client.createHiddenBranch(repository, name, ref)
-            }
-            catch (ApiException e) {
-                if (e.code != 409)   // created in the meantime
-                    throw e
-            }
-        }
-        else {
-            log.info("Using the existing run branch '$name' of repository '$repository' (a resumed run)")
-        }
+        final String name = runBranchName(sessionId, ref, runId)
+        provider.lakeFSClient.createHiddenBranch(repository, name, ref)
         runBranch = name
     }
 
@@ -126,27 +121,23 @@ class NextflowLakeFSFileSystem extends FileSystem {
     }
 
     /**
-     * For a run that failed: delete its run branch when there is nothing on it to resume (no uncommitted changes
-     * and no commits of its own), as a run that failed at start leaves it. It is kept otherwise, or when it
-     * cannot be checked.
+     * For a run that failed: delete its run branch without committing or merging it. Nothing resumes on it later.
+     * When it cannot be deleted it is kept, with a warning.
      *
      * @return true when the run branch was deleted
      */
-    synchronized boolean discardRunBranchIfEmpty() {
+    synchronized boolean discardRunBranch() {
         final String name = runBranch
         if (name == null)
             return false
-        final client = provider.lakeFSClient
         try {
-            if (client.hasUncommittedChanges(repository, name) || client.hasChangesSince(repository, ref, name))
-                return false
-            client.deleteBranch(repository, name)
-            log.info("Deleted the run branch '$name' of repository '$repository': the run failed and had written nothing")
+            provider.lakeFSClient.deleteBranch(repository, name)
+            log.info("Deleted the run branch '$name' of repository '$repository': the run failed")
             runBranch = null
             return true
         }
         catch (Exception e) {
-            log.warn("Could not check whether the run branch '$name' of repository '$repository' is empty, it is kept: ${e.message}")
+            log.warn("Could not delete the run branch '$name' of repository '$repository': ${e.message}")
             return false
         }
     }
@@ -157,7 +148,7 @@ class NextflowLakeFSFileSystem extends FileSystem {
 
     /**
      * The run branch is hidden, and lakeFS cannot change that on an existing branch, so a visible branch is
-     * created at the same commit. The hidden branch stays: a resumed run finds it by name.
+     * created at the same commit. The hidden branch stays, for a person to inspect or merge.
      *
      * @return the name of the visible branch, or null when it could not be created
      */
