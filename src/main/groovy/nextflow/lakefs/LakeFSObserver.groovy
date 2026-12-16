@@ -59,7 +59,7 @@ class LakeFSObserver implements TraceObserverV2 {
         for (NextflowLakeFSPath dir : committedDirs()) {
             final fileSystem = (NextflowLakeFSFileSystem) dir.getFileSystem()
             try {
-                fileSystem.beginRunBranch(sessionId)
+                fileSystem.beginRunBranch(sessionId, NextflowLakeFSFileSystem.newRunId())
                 log.info("lakeFS auto-commit: lakefs://${dir.repository()}/${dir.ref()} is written on the run branch '${fileSystem.apiRef()}' and merged when the workflow succeeds")
             }
             catch (Exception e) {
@@ -90,7 +90,7 @@ class LakeFSObserver implements TraceObserverV2 {
             log.debug("Skipping lakeFS auto-commit: workflow did not complete successfully")
             // the run branches are kept for a resumed run, unless there is nothing on them
             for (NextflowLakeFSPath dir : committedDirs())
-                ((NextflowLakeFSFileSystem) dir.getFileSystem()).discardRunBranchIfEmpty()
+                ((NextflowLakeFSFileSystem) dir.getFileSystem()).discardRunBranch()
             return
         }
         final dirs = committedDirs()
