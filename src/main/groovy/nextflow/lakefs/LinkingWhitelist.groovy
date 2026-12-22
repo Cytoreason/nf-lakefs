@@ -13,11 +13,17 @@ import java.util.regex.Pattern
  *       {@code gs://*-public-*}; {@code s3://*} is any bucket of that scheme</li>
  *   <li>{@code *} - any storage</li>
  * </ul>
- * Everything else is literal. This only says what may be linked; the backend of the repository still has to be the
+ * Everything else is literal. <b>Deprecated:</b> use the lakeFS permission {@code fs:ImportFromStorage} on
+ * {@code arn:lakefs:fs:::namespace/<address>} to say what may be linked. This only says what may be linked; the backend of the repository still has to be the
  * same as the one of the source (a {@code gs://} object cannot be linked from a {@code s3://} repository).
  */
 @CompileStatic
 class LinkingWhitelist {
+
+    /** Logged when the configured whitelist names buckets. */
+    static final String DEPRECATION = "allowedSchemaBucketsForLinking is deprecated: restrict the storage a repository may link from with the " +
+            "lakeFS permission fs:ImportFromStorage on arn:lakefs:fs:::namespace/<address> for the key, and set " +
+            "allowedSchemaBucketsForLinking = ['*'] so that lakeFS decides"
 
     static boolean matches(String entry, URI source) {
         final String pattern = normalize(entry)
