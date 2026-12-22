@@ -1,4 +1,4 @@
-# A link lakeFS refuses fails the run (nf-lakefs 0.8.2)
+# A link lakeFS refuses fails the run (nf-lakefs 0.9.0)
 
 ## Intent
 Cyto-cc runs use several scopes (test, public, ...). A scope's repository may link to objects in another scope's
@@ -37,7 +37,7 @@ runner could read the source in the cloud.
 
 ## Compatibility
 Breaking for a 0.8.1 user whose key lacks `ImportFromStorage` for a bucket the whitelist includes: it used to copy,
-now it fails. Released as a patch by decision of the owner; documented in the README.
+now it fails. Released as 0.9.0 (a minor bump while on 0.x: it is breaking); documented in the README.
 
 ## Consumers
 nf-cytocc (0.5.1) must let `LinkDeniedException` through (its native copy catches everything and falls back to a

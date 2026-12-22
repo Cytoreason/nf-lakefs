@@ -78,7 +78,7 @@ With this configuration, writing to `lakefs://my-repo/new-branch/file.txt` will 
 
 ### allowedSchemaBucketsForLinking (deprecated)
 
-> **Deprecated since 0.8.2.** Restrict where a repository may link from with the lakeFS permission `fs:ImportFromStorage` (see "lakeFS decides" below) and set `allowedSchemaBucketsForLinking = ['*']`. A configured list that names buckets still works and logs a deprecation warning.
+> **Deprecated since 0.9.0.** Restrict where a repository may link from with the lakeFS permission `fs:ImportFromStorage` (see "lakeFS decides" below) and set `allowedSchemaBucketsForLinking = ['*']`. A configured list that names buckets still works and logs a deprecation warning.
 
 When using `java.nio.file.Files.createLink()` or when using Link mode on publishing, the plugin may need to determine whether two paths refer to the same underlying cloud storage backend .
 
@@ -127,9 +127,9 @@ Notes:
 - lakeFS does not read the object when it is linked, so a link to a bucket it has no access to only fails when someone reads it. A linked object also lives only as long as its source does. A bare `*` therefore leaves that decision to whoever sets it: with the lakeFS permission above, that is lakeFS.
 - The list can also be assigned at runtime to the provider's `allowedSchemaBucketsForLinking` property; it accepts the same entries and is combined with the configured list.
 
-#### lakeFS decides: a refused link fails (0.8.2)
+#### lakeFS decides: a refused link fails (0.9.0)
 
-A link from outside the repository's storage needs `fs:ImportFromStorage` on `arn:lakefs:fs:::namespace/<address>` (and `fs:WriteObject` on the object). When lakeFS refuses it (HTTP 401 or 403) the transfer **fails** with a `LinkDeniedException` that carries lakeFS's reason, e.g. `not allowed to fs:ImportFromStorage`. Before 0.8.2 the refusal was logged at debug level and the data was copied, which put data from a bucket the policy had just refused into the repository anyway.
+A link from outside the repository's storage needs `fs:ImportFromStorage` on `arn:lakefs:fs:::namespace/<address>` (and `fs:WriteObject` on the object). When lakeFS refuses it (HTTP 401 or 403) the transfer **fails** with a `LinkDeniedException` that carries lakeFS's reason, e.g. `not allowed to fs:ImportFromStorage`. Before 0.9.0 the refusal was logged at debug level and the data was copied, which put data from a bucket the policy had just refused into the repository anyway.
 
 To let the lakeFS policy be the only gatekeeper, allow any bucket on the client and grant `ImportFromStorage` per bucket on the key:
 ```groovy
