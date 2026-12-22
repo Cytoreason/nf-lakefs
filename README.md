@@ -266,3 +266,7 @@ workflow.onComplete {
 ## Support & contributions
 
 This Nextflow plugin is currently published for **read-only usage**.
+
+## License
+
+This plugin is licensed under the [Apache License 2.0](LICENSE).
