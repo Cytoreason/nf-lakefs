@@ -125,6 +125,22 @@ Notes:
 - lakeFS does not read the object when it is linked, so a link to a bucket it has no access to only fails when someone reads it. A linked object also lives only as long as its source does. A bare `*` therefore leaves that decision to whoever sets it, and the plugin logs a warning when it is used.
 - The list can also be assigned at runtime to the provider's `allowedSchemaBucketsForLinking` property; it accepts the same entries and is combined with the configured list.
 
+#### lakeFS decides: a refused link fails (0.8.2)
+
+A link from outside the repository's storage needs `fs:ImportFromStorage` on `arn:lakefs:fs:::namespace/<address>` (and `fs:WriteObject` on the object). When lakeFS refuses it (HTTP 401 or 403) the transfer **fails** with a `LinkDeniedException` that carries lakeFS's reason, e.g. `not allowed to fs:ImportFromStorage`. Before 0.8.2 the refusal was logged at debug level and the data was copied, which put data from a bucket the policy had just refused into the repository anyway.
+
+To let the lakeFS policy be the only gatekeeper, allow any bucket on the client and grant `ImportFromStorage` per bucket on the key:
+```groovy
+lakefs {
+    allowedSchemaBucketsForLinking = ['*']
+}
+```
+```json
+{ "action": ["fs:ImportFromStorage"], "effect": "allow", "resource": "arn:lakefs:fs:::namespace/gs://my-bucket/*" }
+```
+
+Other refusals still fall back to a copy (for example 400 for an address inside the repository's own storage namespace, which lakeFS only accepts with a signature), and a source the whitelist does not allow never attempts a link. This is a breaking change for a key that lacks `fs:ImportFromStorage` on a bucket in the whitelist: it used to copy, now it fails.
+
 When using `physical_path` with an S3-backed lakeFS repository, also configure your AWS credentials in `nextflow.config`:
 ```groovy
 aws {
