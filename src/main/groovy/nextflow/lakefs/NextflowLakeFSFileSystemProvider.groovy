@@ -431,7 +431,9 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
             if (configuredAllowedSchemaBucketsForLinking)
                 log.info("lakeFS linking is allowed from: " + configuredAllowedSchemaBucketsForLinking.join(", "))
             if (LinkingWhitelist.allowsEverything(configuredAllowedSchemaBucketsForLinking))
-                log.warn("allowedSchemaBucketsForLinking contains '*': objects are linked from any bucket of the repository's storage backend, whether or not lakeFS can read it and however long it is kept")
+                log.info("allowedSchemaBucketsForLinking contains '*': links from any bucket of the repository's storage backend are attempted, lakeFS decides with the fs:ImportFromStorage permission of the key")
+            else if (configuredAllowedSchemaBucketsForLinking)
+                log.warn(LinkingWhitelist.DEPRECATION)
             lakeFSClient = new LakeFSSDKClient(lakeFSConfig)
 
             // Check/create ref once at file system creation

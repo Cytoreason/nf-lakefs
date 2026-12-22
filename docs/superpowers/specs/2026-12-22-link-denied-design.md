@@ -17,7 +17,9 @@ runner could read the source in the cloud.
 ## Non-goals / anti-goals
 - No new config property. A refusal failing the run is the only behaviour (decided: a deny from lakeFS fails the
   pipeline anyway). There is no switch back to the copy fallback.
-- No change to `allowedSchemaBucketsForLinking` semantics (it stays, as a client-side pre-filter).
+- `allowedSchemaBucketsForLinking` keeps its semantics but is **deprecated**: a configured list naming buckets logs
+  a deprecation warning pointing to `fs:ImportFromStorage` and `['*']`. `['*']` itself is the recommended setting
+  (info log, no warning). It is not removed in a patch.
 - A refusal must never be turned into a copy by nf-lakefs.
 
 ## Behaviour

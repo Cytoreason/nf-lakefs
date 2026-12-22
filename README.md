@@ -57,7 +57,7 @@ lakefs {
 | `autoCreateBranchSource` | No | `main` | Source branch to create new branches from |
 | `readTimeout` | No | `60s` | HTTP read timeout for lakeFS API calls |
 | `connectTimeout` | No | `30s` | HTTP connect timeout for lakeFS API calls |
-| `allowedSchemaBucketsForLinking` | No | `[]` | Whitelist of cloud storage scheme+bucket entries (e.g. `s3://bucket`, `gs://bucket`; bucket name patterns such as `gs://*-public-*` or `*` for any are accepted, see below) allowed as link sources when the source bucket differs from the repository's backing bucket. Only used with `physical_path` transfer mode. |
+| `allowedSchemaBucketsForLinking` | No | `[]` | **Deprecated**: use the lakeFS permission `fs:ImportFromStorage` and set this to `['*']` (see below). Whitelist of cloud storage scheme+bucket entries (e.g. `s3://bucket`, `gs://bucket`; bucket name patterns such as `gs://*-public-*` or `*` for any are accepted, see below) allowed as link sources when the source bucket differs from the repository's backing bucket. Only used with `physical_path` transfer mode. |
 | `autoCommit` | No | `false` | Automatically commit the branch backing the workflow output directory once the workflow completes successfully; the run works on a private branch that is merged at the end. See [Committing Changes](#committing-changes). |
 | `autoCommitWorkDir` | No | `true` | The same for the branch backing the work directory (`bucketDir` / `workDir`), when it is a `lakefs://` path. |
 ### Auto-Create Branch
@@ -76,7 +76,9 @@ lakefs {
 
 With this configuration, writing to `lakefs://my-repo/new-branch/file.txt` will automatically create `new-branch` from `main` if it doesn't already exist.
 
-### allowedSchemaBucketsForLinking
+### allowedSchemaBucketsForLinking (deprecated)
+
+> **Deprecated since 0.8.2.** Restrict where a repository may link from with the lakeFS permission `fs:ImportFromStorage` (see "lakeFS decides" below) and set `allowedSchemaBucketsForLinking = ['*']`. A configured list that names buckets still works and logs a deprecation warning.
 
 When using `java.nio.file.Files.createLink()` or when using Link mode on publishing, the plugin may need to determine whether two paths refer to the same underlying cloud storage backend .
 
@@ -122,7 +124,7 @@ lakefs {
 Notes:
 - The scheme must still match the repository's storage backend, whatever the entry says: a `gs://` object is never linked into an S3-backed repository.
 - Objects inside the repository's own storage namespace are never linked (lakeFS only accepts those with a signature it issued); they are copied.
-- lakeFS does not read the object when it is linked, so a link to a bucket it has no access to only fails when someone reads it. A linked object also lives only as long as its source does. A bare `*` therefore leaves that decision to whoever sets it, and the plugin logs a warning when it is used.
+- lakeFS does not read the object when it is linked, so a link to a bucket it has no access to only fails when someone reads it. A linked object also lives only as long as its source does. A bare `*` therefore leaves that decision to whoever sets it: with the lakeFS permission above, that is lakeFS.
 - The list can also be assigned at runtime to the provider's `allowedSchemaBucketsForLinking` property; it accepts the same entries and is combined with the configured list.
 
 #### lakeFS decides: a refused link fails (0.8.2)
