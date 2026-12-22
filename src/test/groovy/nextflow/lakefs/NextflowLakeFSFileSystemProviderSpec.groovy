@@ -392,6 +392,65 @@ class NextflowLakeFSFileSystemProviderSpec extends Specification {
         noExceptionThrown()
     }
 
+    def 'copy fails with LinkDeniedException when lakeFS refuses the link with #code, and does not copy'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerLinkingFrom(client)
+        def source = lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet')
+        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet')
+
+        when:
+        provider.copy(source, target)
+
+        then:
+        _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
+        _ * client.getPathStats(*_) >> objectStats('a/out.parquet', 'gs://cyto_cc/wf-1/out.parquet')
+        1 * client.linkPhysicalAddress(*_) >> { throw new ApiException(code, 'not allowed to fs:ImportFromStorage') }
+        0 * client.copyObject(*_)
+        0 * client.getStagingLocation(*_)
+        def e = thrown(LinkDeniedException)
+        e instanceof java.nio.file.AccessDeniedException
+        e.message.contains('gs://cyto_cc/wf-1/out.parquet')
+        e.message.contains('not allowed to fs:ImportFromStorage')
+
+        where:
+        code << [401, 403]
+    }
+
+    def 'rejectedLink rethrows a 401 or 403 as LinkDeniedException naming source, target and the reason'() {
+        given:
+        def provider = new NextflowLakeFSFileSystemProvider()
+        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet')
+
+        when:
+        provider.rejectedLink(new ApiException(code, 'denied', [:], '{"message":"insufficient permissions: not allowed to fs:ImportFromStorage"}'), 'gs://cyto_cc/x', target)
+
+        then:
+        def e = thrown(LinkDeniedException)
+        e.message.contains('gs://cyto_cc/x')
+        e.message.contains('lakefs://repo/main/b/out.parquet')
+        e.message.contains('not allowed to fs:ImportFromStorage')
+        e.cause instanceof ApiException
+
+        where:
+        code << [401, 403]
+    }
+
+    def 'rejectedLink lets any other status fall back to the copy'() {
+        given:
+        def provider = new NextflowLakeFSFileSystemProvider()
+        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet')
+
+        when:
+        provider.rejectedLink(new ApiException(code, 'x'), 'gs://cyto_cc/x', target)
+
+        then:
+        noExceptionThrown()
+
+        where:
+        code << [400, 404, 409, 500]
+    }
+
     def 'copy does not try to link an address inside the repository namespace'() {
         given:
         def client = Mock(LakeFSSDKClient)

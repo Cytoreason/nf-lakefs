@@ -134,10 +134,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                         linkLakeFSToBackendFile(source, lakeFSTarget, sourceStagingLocation)
                         return
                     } catch (ApiException e) {
-                        // lakeFS refuses some addresses (e.g. inside the repository's own storage namespace they need
-                        // a signature): that is not an error, the data is copied instead
-                        if (log.isDebugEnabled())
-                            log.debug("******** link of " + source + " to " + lakeFSTarget + " rejected by lakeFS (HTTP " + e.code + "): " + e.responseBody + ". falling back to copy...")
+                        rejectedLink(e, source.toUriString(), lakeFSTarget)
                     }
                 } else {
                     if (log.isDebugEnabled())
@@ -685,8 +682,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                     linkLakeFSToBackendFileWithMetadata([checksum: stats.checksum, size: stats.sizeBytes], target, staging)
                     return
                 } catch (ApiException e) {
-                    if (log.isDebugEnabled())
-                        log.debug("******** link of " + address + " to " + target + " rejected by lakeFS (HTTP " + e.code + "): " + e.responseBody + ". falling back to copy...")
+                    rejectedLink(e, address, target)
                 }
             }
         }
@@ -700,6 +696,19 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                 log.debug("copying file " + address + " in " + target)
             upload(FileHelper.asPath(address), target, options)
         }
+    }
+
+    /**
+     * lakeFS answered a link with an error. A 401/403 is its policy saying this repository may not reference that
+     * storage (fs:ImportFromStorage): it fails the transfer, a copy would put the data in the repository anyway.
+     * Any other refusal (e.g. 400, an address inside the repository's own namespace needs a signature) is not an
+     * error: returns so that the data is copied instead.
+     */
+    protected void rejectedLink(ApiException e, String source, NextflowLakeFSPath target) {
+        if (e.code == 401 || e.code == 403)
+            throw new LinkDeniedException(source, FilesEx.toUriString(target), e)
+        if (log.isDebugEnabled())
+            log.debug("******** link of " + source + " to " + target + " rejected by lakeFS (HTTP " + e.code + "): " + e.responseBody + ". falling back to copy...")
     }
 
     /** An address under the storage namespace of a repository can only be linked with a signature issued by lakeFS. */
