@@ -127,6 +127,22 @@ Notes:
 - lakeFS does not read the object when it is linked, so a link to a bucket it has no access to only fails when someone reads it. A linked object also lives only as long as its source does. A bare `*` therefore leaves that decision to whoever sets it: with the lakeFS permission above, that is lakeFS.
 - The list can also be assigned at runtime to the provider's `allowedSchemaBucketsForLinking` property; it accepts the same entries and is combined with the configured list.
 
+#### Choosing link or copy per publish (0.10.0)
+
+For a `lakefs://` destination Nextflow sends the same copy request for an unset publish mode, `copy`, `symlink`, `rellink` and `link`, so the plugin links wherever it can. `copyNoFollow` copies. To choose explicitly, set the `lakefs.transfer` tag on `publishDir` or on a workflow output:
+
+```groovy
+publishDir "lakefs://my-repo/main/out", mode: 'copy', tags: ['lakefs.transfer': 'copy']
+```
+
+| `lakefs.transfer` | Result |
+|---|---|
+| `link` | linked wherever possible, otherwise copied |
+| `copy` | the data is copied, from `lakefs://`, `gs://` or `s3://` sources |
+| not set | linked wherever possible; copied with `copyNoFollow` |
+
+Any other value fails the transfer, as does `link` together with `copyNoFollow`. The tag is not stored in the object's metadata and applies to every file of a directory output. A linked file depends on the storage it points at.
+
 #### lakeFS decides: a refused link fails (0.9.0)
 
 A link from outside the repository's storage needs `fs:ImportFromStorage` on `arn:lakefs:fs:::namespace/<address>` (and `fs:WriteObject` on the object). When lakeFS refuses it (HTTP 401 or 403) the transfer **fails** with a `LinkDeniedException` that carries lakeFS's reason, e.g. `not allowed to fs:ImportFromStorage`. Before 0.9.0 the refusal was logged at debug level and the data was copied, which put data from a bucket the policy had just refused into the repository anyway.
