@@ -329,11 +329,7 @@ class NextflowLakeFSFileSystemProviderSpec extends Specification {
         !result
     }
 
-    // ---- copy(): lakeFS -> lakeFS ----
-    // Link first (the source object points at storage outside the target repository's own namespace, e.g. a task
-    // output linked from the executor's bucket): the data is stored once. When the link is not possible or lakeFS
-    // rejects it (an address inside the repository's own namespace needs a signature: "address is not signed"),
-    // fall back to a copy; within one repository that is lakeFS's cheap server side copy.
+    // ---- copy() copies; createLink() and the lakefs.transfer: link tag link or fail ----
 
     private static final String NAMESPACE = 'gs://repo-bucket/lakefs/ns'
 
@@ -347,119 +343,58 @@ class NextflowLakeFSFileSystemProviderSpec extends Specification {
                 .physicalAddress(physicalAddress)
     }
 
-    private NextflowLakeFSFileSystemProvider providerLinkingFrom(LakeFSSDKClient client, List<String> allowed = ['gs://cyto_cc']) {
+    private NextflowLakeFSFileSystemProvider providerFor(LakeFSSDKClient client) {
         def provider = new NextflowLakeFSFileSystemProvider()
         provider.lakeFSClient = client
         provider.transferMode = NextflowLakeFSFileSystemProvider.TransferMode.physicalPath
-        provider.allowedSchemaBucketsForLinking = allowed.collect { URI.create(it) }
         return provider
     }
 
-    def 'copy links to the same storage when the source points outside the repository namespace'() {
+    private static final String LINKED = 'gs://cyto_cc/wf-1/out.parquet'
+
+    def 'a plain copy of a linked file makes a real copy'() {
         given:
         def client = Mock(LakeFSSDKClient)
-        def provider = providerLinkingFrom(client)
-        def source = lakeFSPathIn(provider, 'repo', 'work', 'work/ab/cd/out.parquet')
-        def target = lakeFSPathIn(provider, 'repo', 'main', 'published/out.parquet')
+        def provider = providerFor(client)
 
         when:
-        provider.copy(source, target)
+        provider.copy(lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet'), lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet'))
 
         then:
-        _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
-        _ * client.getPathStats(*_) >> objectStats('work/ab/cd/out.parquet', 'gs://cyto_cc/cyto-cc-production/wf-1/outputs/0/out.parquet')
-        1 * client.linkPhysicalAddress('repo', 'main', 'published/out.parquet', { it.staging.physicalAddress == 'gs://cyto_cc/cyto-cc-production/wf-1/outputs/0/out.parquet' && it.checksum == 'abc' && it.sizeBytes == 3L })
-        0 * client.copyObject(*_)
-        0 * client.getStagingLocation(*_)
-        noExceptionThrown()
-    }
-
-    def 'copy falls back to the server side copy when lakeFS rejects the link'() {
-        given:
-        def client = Mock(LakeFSSDKClient)
-        def provider = providerLinkingFrom(client)
-        def source = lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet')
-        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet')
-
-        when:
-        provider.copy(source, target)
-
-        then:
-        _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
-        _ * client.getPathStats(*_) >> objectStats('a/out.parquet', 'gs://cyto_cc/wf-1/out.parquet')
-        1 * client.linkPhysicalAddress(*_) >> { throw new ApiException(400, 'address is not signed: link address invalid') }
+        0 * client.linkPhysicalAddress(*_)
         1 * client.copyObject('repo', 'work', 'a/out.parquet', 'main', 'b/out.parquet')
-        noExceptionThrown()
     }
 
-    def 'copy fails with LinkDeniedException when lakeFS refuses the link with #code, and does not copy'() {
+    def '#how links a file that points at external storage'() {
         given:
         def client = Mock(LakeFSSDKClient)
-        def provider = providerLinkingFrom(client)
+        def provider = providerFor(client)
         def source = lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet')
-        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet')
+        def target = lakeFSPathIn(provider, 'other', 'main', 'b/out.parquet')
 
         when:
-        provider.copy(source, target)
+        request(provider, source, target)
 
         then:
-        _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
-        _ * client.getPathStats(*_) >> objectStats('a/out.parquet', 'gs://cyto_cc/wf-1/out.parquet')
-        1 * client.linkPhysicalAddress(*_) >> { throw new ApiException(code, 'not allowed to fs:ImportFromStorage') }
+        _ * client.getRepositoryStorageNamespace('other') >> NAMESPACE
+        _ * client.getPathStats('repo', 'work', 'a/out.parquet', false) >> objectStats('a/out.parquet', LINKED)
+        1 * client.linkPhysicalAddress('other', 'main', 'b/out.parquet', { it.staging.physicalAddress == LINKED && it.checksum == 'abc' && it.sizeBytes == 3L })
         0 * client.copyObject(*_)
         0 * client.getStagingLocation(*_)
-        def e = thrown(LinkDeniedException)
-        e instanceof java.nio.file.AccessDeniedException
-        e.message.contains('gs://cyto_cc/wf-1/out.parquet')
-        e.message.contains('not allowed to fs:ImportFromStorage')
 
         where:
-        code << [401, 403]
+        how             | request
+        'createLink'    | { p, s, t -> p.createLink(t, s) }
+        'the link tag'  | { p, s, t -> t.setTags(['lakefs.transfer': 'link']); p.copy(s, t) }
     }
 
-    def 'rejectedLink rethrows a 401 or 403 as LinkDeniedException naming source, target and the reason'() {
-        given:
-        def provider = new NextflowLakeFSFileSystemProvider()
-        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet')
-
-        when:
-        provider.rejectedLink(new ApiException(code, 'denied', [:], '{"message":"insufficient permissions: not allowed to fs:ImportFromStorage"}'), 'gs://cyto_cc/x', target)
-
-        then:
-        def e = thrown(LinkDeniedException)
-        e.message.contains('gs://cyto_cc/x')
-        e.message.contains('lakefs://repo/main/b/out.parquet')
-        e.message.contains('not allowed to fs:ImportFromStorage')
-        e.cause instanceof ApiException
-
-        where:
-        code << [401, 403]
-    }
-
-    def 'rejectedLink lets any other status fall back to the copy'() {
-        given:
-        def provider = new NextflowLakeFSFileSystemProvider()
-        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet')
-
-        when:
-        provider.rejectedLink(new ApiException(code, 'x'), 'gs://cyto_cc/x', target)
-
-        then:
-        noExceptionThrown()
-
-        where:
-        code << [400, 404, 409, 500]
-    }
-
-    def 'copy does not try to link an address inside the repository namespace'() {
+    def 'a link to a regular file of the same repository uses the lakeFS copy API'() {
         given:
         def client = Mock(LakeFSSDKClient)
-        def provider = providerLinkingFrom(client, ['gs://repo-bucket'])   // the bucket is whitelisted, the namespace still needs a signature
-        def source = lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet')
-        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet')
+        def provider = providerFor(client)
 
         when:
-        provider.copy(source, target)
+        provider.createLink(lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet'), lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet'))
 
         then:
         _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
@@ -468,60 +403,137 @@ class NextflowLakeFSFileSystemProviderSpec extends Specification {
         1 * client.copyObject('repo', 'work', 'a/out.parquet', 'main', 'b/out.parquet')
     }
 
-    def 'copy does not link from storage that is not whitelisted, and uses the server side copy'() {
+    def 'a link lakeFS refuses with #code fails with LinkDeniedException and copies nothing'() {
         given:
         def client = Mock(LakeFSSDKClient)
-        def provider = providerLinkingFrom(client, ['gs://another-bucket'])
-        def source = lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet')
-        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet')
+        def provider = providerFor(client)
 
         when:
-        provider.copy(source, target)
+        provider.createLink(lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet'), lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet'))
 
         then:
         _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
-        _ * client.getPathStats(*_) >> objectStats('a/out.parquet', 'gs://cyto_cc/wf-1/out.parquet')
-        0 * client.linkPhysicalAddress(*_)
-        1 * client.copyObject('repo', 'work', 'a/out.parquet', 'main', 'b/out.parquet')
-    }
-
-    def 'copy links in signed_url mode too: the link uses the physical address, not the presigned one'() {
-        given:
-        def client = Mock(LakeFSSDKClient)
-        def provider = providerLinkingFrom(client)
-        provider.transferMode = NextflowLakeFSFileSystemProvider.TransferMode.signedURL
-        def source = lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet')
-        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet')
-
-        when:
-        provider.copy(source, target)
-
-        then:
-        _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
-        _ * client.getPathStats('repo', 'work', 'a/out.parquet', false) >> objectStats('a/out.parquet', 'gs://cyto_cc/wf-1/out.parquet')
-        _ * client.getPathStats('repo', 'work', 'a/out.parquet', true) >> objectStats('a/out.parquet', 'https://storage.googleapis.com/cyto_cc/wf-1/out.parquet?X-Goog-Signature=abc')
-        1 * client.linkPhysicalAddress('repo', 'main', 'b/out.parquet', { it.staging.physicalAddress == 'gs://cyto_cc/wf-1/out.parquet' })
+        _ * client.getPathStats(*_) >> objectStats('a/out.parquet', LINKED)
+        1 * client.linkPhysicalAddress(*_) >> { throw new ApiException(code, 'not allowed to fs:ImportFromStorage') }
         0 * client.copyObject(*_)
+        def e = thrown(LinkDeniedException)
+        e.message.contains(LINKED)
+        e.message.contains('not allowed to fs:ImportFromStorage')
+
+        where:
+        code << [401, 403]
     }
 
-    def 'a link that lakeFS rejects does not fail the upload, it falls back to the copy path'() {
-        given: 'a source in the repository bucket that the whitelist allows (what an executor collecting outputs does)'
+    def 'a link lakeFS refuses with #code fails with its reason and copies nothing'() {
+        given:
         def client = Mock(LakeFSSDKClient)
-        def provider = providerLinkingFrom(client, ['gs://repo-bucket'])
-        provider.transferMode = NextflowLakeFSFileSystemProvider.TransferMode.physicalPath
-        def tmp = java.nio.file.Files.createTempFile('upload', '.txt')
-        tmp.toFile().text = 'abc'
-        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.txt')
+        def provider = providerFor(client)
+        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet')
+        target.setTags(['lakefs.transfer': 'link'])
 
         when:
-        try { provider.upload(tmp, target) } catch (Throwable ignored) { /* the staged copy needs a live backend */ }
+        provider.copy(lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet'), target)
 
-        then: 'the local file is not on the same storage, so no link is attempted and the copy path is taken'
+        then:
+        _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
+        _ * client.getPathStats(*_) >> objectStats('a/out.parquet', LINKED)
+        1 * client.linkPhysicalAddress(*_) >> { throw new ApiException(code, 'some reason') }
+        0 * client.copyObject(*_)
+        def e = thrown(java.nio.file.FileSystemException)
+        !(e instanceof java.nio.file.AccessDeniedException)
+        e.message.contains('some reason')
+
+        where:
+        code << [400, 409, 500]
+    }
+
+    def 'a link to #address cannot be made: it is not the storage type of the repository'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerFor(client)
+
+        when:
+        provider.createLink(lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet'), lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet'))
+
+        then:
+        _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
+        _ * client.getPathStats(*_) >> objectStats('a/out.parquet', address)
+        0 * client.linkPhysicalAddress(*_)
+        0 * client.copyObject(*_)
+        def e = thrown(UnsupportedOperationException)
+        e.message.contains(address)
+
+        where:
+        address << ['s3://cyto_cc/x', 'https://storage.googleapis.com/cyto_cc/x']
+    }
+
+    def 'createLink of a local file cannot be made'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerFor(client)
+        def tmp = java.nio.file.Files.createTempFile('link', '.txt')
+
+        when:
+        provider.createLink(lakeFSPathIn(provider, 'repo', 'main', 'b/out.txt'), tmp)
+
+        then:
         _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
         0 * client.linkPhysicalAddress(*_)
-        1 * client.getStagingLocation('repo', 'main', 'b/out.txt', _)
+        thrown(UnsupportedOperationException)
 
         cleanup:
         java.nio.file.Files.deleteIfExists(tmp)
+    }
+
+    def 'createLink of a directory is not supported'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerFor(client)
+        def dir = java.nio.file.Files.createTempDirectory('link')
+
+        when:
+        provider.createLink(lakeFSPathIn(provider, 'repo', 'main', 'b/dir'), dir)
+
+        then:
+        0 * client.linkPhysicalAddress(*_)
+        thrown(UnsupportedOperationException)
+
+        cleanup:
+        dir.toFile().deleteDir()
+    }
+
+    def 'the old bucket list can still be assigned and has no effect'() {
+        given:
+        def client = Mock(LakeFSSDKClient)
+        def provider = providerFor(client)
+
+        when:
+        provider.allowedSchemaBucketsForLinking = [URI.create('gs://another-bucket')]
+        provider.createLink(lakeFSPathIn(provider, 'repo', 'main', 'b/out.parquet'), lakeFSPathIn(provider, 'repo', 'work', 'a/out.parquet'))
+
+        then:
+        provider.allowedSchemaBucketsForLinking == []
+        _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
+        _ * client.getPathStats(*_) >> objectStats('a/out.parquet', LINKED)
+        1 * client.linkPhysicalAddress(*_)
+    }
+
+    def 'a new file system has a lakeFS client and checks its ref'() {
+        given:
+        def checked = []
+        def provider = new NextflowLakeFSFileSystemProvider() {
+            @Override
+            void ensureRefExists(String repository, String ref) { checked << repository + '/' + ref }
+            @Override
+            protected void startBackendPlugin(String repository) {}
+        }
+
+        when:
+        provider.newFileSystem(URI.create('lakefs://repo/main/a'), [apiUrl: 'http://localhost:1/api/v1', accessKey: 'a', secretKey: 'b',
+                                                                     allowedSchemaBucketsForLinking: ['gs://old-setting']])
+
+        then:
+        provider.@lakeFSClient != null
+        checked == ['repo/main']
     }
 }

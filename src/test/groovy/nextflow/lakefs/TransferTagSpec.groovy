@@ -19,7 +19,6 @@ class TransferTagSpec extends Specification {
         def provider = new NextflowLakeFSFileSystemProvider()
         provider.lakeFSClient = client
         provider.transferMode = NextflowLakeFSFileSystemProvider.TransferMode.physicalPath
-        provider.allowedSchemaBucketsForLinking = [URI.create('*')]
         return provider
     }
 
@@ -75,7 +74,7 @@ class TransferTagSpec extends Specification {
 
         where:
         tag    | staged
-        null   | false
+        null   | true
         'link' | false
         'copy' | true
     }
@@ -146,5 +145,15 @@ class TransferTagSpec extends Specification {
 
         cleanup:
         dir.toFile().deleteDir()
+    }
+
+    def 'paths under a tagged directory keep the transfer tag, which Nextflow relies on to copy a lakeFS directory'() {
+        given:
+        def provider = providerWith(Mock(LakeFSSDKClient))
+        def dir = path(provider, 'b/dir', ['lakefs.transfer': 'link', team: 'x'])
+
+        expect:
+        ((NextflowLakeFSPath) dir.resolve('sub/a.txt')).tags == ['lakefs.transfer': 'link']
+        ((NextflowLakeFSPath) path(provider, 'b/dir').resolve('a.txt')).tags == null
     }
 }

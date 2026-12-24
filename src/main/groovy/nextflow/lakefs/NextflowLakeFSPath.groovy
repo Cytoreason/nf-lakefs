@@ -259,7 +259,7 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
                 objectPath.endsWith('/') ? objectPath + otherPath.objectPath :
                         objectPath + '/' + otherPath.objectPath
 
-        return new NextflowLakeFSPath(lakeFSFileSystem, newPath)
+        return child(newPath)
     }
 
     @Override
@@ -277,7 +277,19 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
                 objectPath.endsWith('/') ? objectPath + other :
                         objectPath + '/' + other
 
-        return new NextflowLakeFSPath(lakeFSFileSystem, newPath)
+        return child(newPath)
+    }
+
+    /**
+     * A path under this one inherits the transfer tag: Nextflow tags only the directory it publishes, and copies a
+     * lakeFS directory by resolving each file under it.
+     */
+    private NextflowLakeFSPath child(String newPath) {
+        final result = new NextflowLakeFSPath(lakeFSFileSystem, newPath)
+        final transfer = NextflowLakeFSFileSystemProvider.transferTag(tags)
+        if (transfer != null)
+            result.tags = [(NextflowLakeFSFileSystemProvider.TRANSFER_TAG): transfer]
+        return result
     }
 
     @Override
