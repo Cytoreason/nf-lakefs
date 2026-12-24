@@ -80,7 +80,7 @@ With this configuration, writing to `lakefs://my-repo/new-branch/file.txt` will 
 
 > **Deprecated since 0.9.0.** Restrict where a repository may link from with the lakeFS permission `fs:ImportFromStorage` (see "lakeFS decides" below) and set `allowedSchemaBucketsForLinking = ['*']`. A configured list that names buckets still works and logs a deprecation warning.
 
-When using `java.nio.file.Files.createLink()` or when using Link mode on publishing, the plugin may need to determine whether two paths refer to the same underlying cloud storage backend .
+When using `java.nio.file.Files.createLink()` or publishing with the `lakefs.transfer: link` tag, the plugin may need to determine whether two paths refer to the same underlying cloud storage backend .
 
 The `allowedSchemaBucketsForLinking` option allows you to explicitly whitelist cloud storage **scheme + bucket** combinations that are allowed to be treated as equivalent backends for linking as source for a target repository which has a namespace defined with different backed storage.
 
@@ -127,21 +127,45 @@ Notes:
 - lakeFS does not read the object when it is linked, so a link to a bucket it has no access to only fails when someone reads it. A linked object also lives only as long as its source does. A bare `*` therefore leaves that decision to whoever sets it: with the lakeFS permission above, that is lakeFS.
 - The list can also be assigned at runtime to the provider's `allowedSchemaBucketsForLinking` property; it accepts the same entries and is combined with the configured list.
 
-#### Choosing link or copy per publish (0.10.0)
+#### Link or copy when publishing: use the `lakefs.transfer` tag (0.10.0)
 
-For a `lakefs://` destination Nextflow sends the same copy request for an unset publish mode, `copy`, `symlink`, `rellink` and `link`, so the plugin links wherever it can. `copyNoFollow` copies. To choose explicitly, set the `lakefs.transfer` tag on `publishDir` or on a workflow output:
+**Recommended:** to choose between linking and copying, set the `lakefs.transfer` tag and leave `mode` unset. Do not rely on `mode` for this.
+
+On `publishDir`:
 
 ```groovy
-publishDir "lakefs://my-repo/main/out", mode: 'copy', tags: ['lakefs.transfer': 'copy']
+publishDir "lakefs://my-repo/main/out", tags: ['lakefs.transfer': 'copy']
+```
+
+On a workflow output:
+
+```groovy
+output {
+    results {
+        path 'results'
+        tags(['lakefs.transfer': 'copy'])
+    }
+}
 ```
 
 | `lakefs.transfer` | Result |
 |---|---|
-| `link` | linked wherever possible, otherwise copied |
+| `link` | the published file points at the source's data, stored once; copied where a link is not possible |
 | `copy` | the data is copied, from `lakefs://`, `gs://` or `s3://` sources |
-| not set | linked wherever possible; copied with `copyNoFollow` |
+| not set | linked wherever possible; copied with `mode: 'copyNoFollow'` |
 
-Any other value stops the run when publishing starts, like a wrong publish `mode`, whatever `failOnError` says. `link` together with `copyNoFollow` fails the transfer. The tag is not stored in the object's metadata and applies to every file of a directory output. A linked file depends on the storage it points at.
+**Why not `mode`?** For a `lakefs://` destination Nextflow cannot create symbolic or hard links, so it turns an unset mode, `symlink`, `rellink` and `link` into `copy` before the plugin is called. The plugin cannot tell them apart from `mode: 'copy'`, and links wherever it can. So **`mode: 'copy'` does not guarantee a copy** on lakeFS, unlike on a local file system. `copyNoFollow` does copy, but its name is about symbolic links.
+
+**Which value?**
+- `copy` for results that must stay readable on their own: a linked file depends on the storage it points at, and breaks if that data is deleted or expires.
+- `link` for large files whose source is kept at least as long as the published data: nothing is stored twice.
+
+Also note:
+- Any other value stops the run when publishing starts, like a wrong publish `mode`, whatever `failOnError` says.
+- `link` together with `mode: 'copyNoFollow'` fails the transfer.
+- The tag applies to every file of a directory output, and is not stored in the object's metadata.
+- Destinations other than `lakefs://` ignore the tag.
+- A copy within one repository uses lakeFS's copy API, which does not save your other publish tags on the new object.
 
 #### lakeFS decides: a refused link fails (0.9.0)
 
@@ -180,6 +204,8 @@ params.input = 'lakefs://my-repo/main/path/to/**/config.yaml'
 params.output_dir = 'lakefs://my-repo/output/path/to/'
 
 process EXAMPLE_PROCESS {
+    // link or copy is chosen by the tag, not by `mode` (see "use the lakefs.transfer tag" above)
+    publishDir params.output_dir, tags: ['lakefs.transfer': 'copy']
 
     input:
     path my_file
