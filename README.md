@@ -57,7 +57,7 @@ lakefs {
 | `autoCreateBranchSource` | No | `main` | Source branch to create new branches from |
 | `readTimeout` | No | `60s` | HTTP read timeout for lakeFS API calls |
 | `connectTimeout` | No | `30s` | HTTP connect timeout for lakeFS API calls |
-| `allowedSchemaBucketsForLinking` | No | `[]` | **Deprecated**: use the lakeFS permission `fs:ImportFromStorage` and set this to `['*']` (see below). Whitelist of cloud storage scheme+bucket entries (e.g. `s3://bucket`, `gs://bucket`; bucket name patterns such as `gs://*-public-*` or `*` for any are accepted, see below) allowed as link sources when the source bucket differs from the repository's backing bucket. Only used with `physical_path` transfer mode. |
+| `allowedSchemaBucketsForLinking` | No | `[]` | **Deprecated, no effect**: see [lakeFS decides what may be linked](#lakefs-decides-what-may-be-linked). |
 | `autoCommit` | No | `false` | Automatically commit the branch backing the workflow output directory once the workflow completes successfully; the run works on a private branch that is merged at the end. See [Committing Changes](#committing-changes). |
 | `autoCommitWorkDir` | No | `true` | The same for the branch backing the work directory (`bucketDir` / `workDir`), when it is a `lakefs://` path. |
 ### Auto-Create Branch
@@ -76,73 +76,6 @@ lakefs {
 
 With this configuration, writing to `lakefs://my-repo/new-branch/file.txt` will automatically create `new-branch` from `main` if it doesn't already exist.
 
-### allowedSchemaBucketsForLinking (deprecated)
-
-> **Deprecated since 0.9.0.** Restrict where a repository may link from with the lakeFS permission `fs:ImportFromStorage` (see "lakeFS decides" below) and set `allowedSchemaBucketsForLinking = ['*']`. A configured list that names buckets still works and logs a deprecation warning.
-
-When using `java.nio.file.Files.createLink()` or when using Link mode on publishing, the plugin may need to determine whether two paths refer to the same underlying cloud storage backend .
-
-The `allowedSchemaBucketsForLinking` option allows you to explicitly whitelist cloud storage **scheme + bucket** combinations that are allowed to be treated as equivalent backends for linking as source for a target repository which has a namespace defined with different backed storage.
-
-As an example you might have a repo lakefs://repo1 which has a namespace defined for gs://bucket-back so you can link files to this repo from ; 'gs://bucket1' and 'gs://bucket2' by setting :  
-```groovy
-lakefs {
-    allowedSchemaBucketsForLinking = [
-            'gs://bucket1',
-            'gs://bucket2'
-    ]
-}
-```
-
-The same applies to S3-backed repos:
-```groovy
-lakefs {
-    allowedSchemaBucketsForLinking = [
-            's3://bucket1',
-            's3://bucket2'
-    ]
-}
-```
-
-#### Patterns
-
-An entry can also be a pattern for the bucket name, with `*` for any characters and `?` for exactly one; everything else is literal:
-
-| Entry | Allows linking from |
-|---|---|
-| `gs://bucket1` | exactly that bucket (as before) |
-| `gs://*-public-*` | every GCS bucket whose name contains `-public-` |
-| `s3://*` | every S3 bucket |
-| `*` | every bucket of the repository's storage backend |
-
-```groovy
-lakefs {
-    allowedSchemaBucketsForLinking = ['gs://bucket1', 'gs://*-public-*']
-}
-```
-
-Notes:
-- The scheme must still match the repository's storage backend, whatever the entry says: a `gs://` object is never linked into an S3-backed repository.
-- Objects inside the repository's own storage namespace are never linked (lakeFS only accepts those with a signature it issued); they are copied.
-- lakeFS does not read the object when it is linked, so a link to a bucket it has no access to only fails when someone reads it. A linked object also lives only as long as its source does. A bare `*` therefore leaves that decision to whoever sets it: with the lakeFS permission above, that is lakeFS.
-- The list can also be assigned at runtime to the provider's `allowedSchemaBucketsForLinking` property; it accepts the same entries and is combined with the configured list.
-
-#### lakeFS decides: a refused link fails (0.9.0)
-
-A link from outside the repository's storage needs `fs:ImportFromStorage` on `arn:lakefs:fs:::namespace/<address>` (and `fs:WriteObject` on the object). When lakeFS refuses it (HTTP 401 or 403) the transfer **fails** with a `LinkDeniedException` that carries lakeFS's reason, e.g. `not allowed to fs:ImportFromStorage`. Before 0.9.0 the refusal was logged at debug level and the data was copied, which put data from a bucket the policy had just refused into the repository anyway.
-
-To let the lakeFS policy be the only gatekeeper, allow any bucket on the client and grant `ImportFromStorage` per bucket on the key:
-```groovy
-lakefs {
-    allowedSchemaBucketsForLinking = ['*']
-}
-```
-```json
-{ "action": ["fs:ImportFromStorage"], "effect": "allow", "resource": "arn:lakefs:fs:::namespace/gs://my-bucket/*" }
-```
-
-Other refusals still fall back to a copy (for example 400 for an address inside the repository's own storage namespace, which lakeFS only accepts with a signature), and a source the whitelist does not allow never attempts a link. This is a breaking change for a key that lacks `fs:ImportFromStorage` on a bucket in the whitelist: it used to copy, now it fails.
-
 When using `physical_path` with an S3-backed lakeFS repository, also configure your AWS credentials in `nextflow.config`:
 ```groovy
 aws {
@@ -151,6 +84,70 @@ aws {
     region    = 'eu-central-1'
 }
 ```
+
+### Copy and link (0.10.0)
+
+**A copy is a copy. A link is made only when you ask for one.**
+
+| You write | Result on a `lakefs://` target |
+|---|---|
+| `FileHelper.copyPath` / `Files.copy` | the data is copied, also when the source is a linked file |
+| `publishDir` or workflow output, any mode (unset, `copy`, `symlink`, `rellink`, `link`, `copyNoFollow`) | the data is copied |
+| `publishDir` or workflow output with `tags: ['lakefs.transfer': 'link']` | link |
+| `Files.createLink(target, source)` | link |
+
+**Upgrading from 0.9.0 or earlier:** publishing used to link wherever it could. It now copies, which takes more storage and time. Add the `link` tag where you want the old behaviour. nf-cytocc up to 0.5.1 collects task outputs with a copy, so it stores them twice with this version.
+
+#### Linking when publishing: the `lakefs.transfer` tag
+
+```groovy
+publishDir "lakefs://my-repo/main/out", tags: ['lakefs.transfer': 'link']
+```
+
+```groovy
+output {
+    results {
+        path 'results'
+        tags(['lakefs.transfer': 'link'])
+    }
+}
+```
+
+**Why a tag and not `mode: 'link'`?** Because **Nextflow forces `copy` on a non-local path**: for a `lakefs://` destination it turns `symlink`, `rellink` and `link` into `copy` before the plugin is called. If a future Nextflow passes `link` through, it will reach `createLink` and work without the tag.
+
+- The values are `link` and `copy` (the default). Any other value stops the run when publishing starts, like a wrong publish `mode`.
+- `link` together with `mode: 'copyNoFollow'` fails the transfer.
+- The tag applies to every file of a directory output, and is not stored in the object's metadata.
+
+#### What a link request does
+
+`createLink` and the `link` tag behave the same. They never fall back to a copy of their own:
+
+| Source | Result |
+|---|---|
+| a `gs://` / `s3://` file, a `lakefs://` file from another repository, or one whose data is outside its repository | linked: the entry points at the same data |
+| a file stored in the target's own repository | made with lakeFS's copy API, which may store the data again (lakeFS does not link its own storage without a signature) |
+| lakeFS refuses with 401 or 403 | `LinkDeniedException` |
+| lakeFS refuses otherwise | `FileSystemException` with lakeFS's reason |
+| a different storage type than the repository's, a local file, or a directory (for `createLink`) | `UnsupportedOperationException` |
+
+A linked file depends on the storage it points at: it breaks if that data is deleted or expires.
+
+#### lakeFS decides what may be linked
+
+A link from outside the repository's storage needs `fs:ImportFromStorage` on `arn:lakefs:fs:::namespace/<address>` (and `fs:WriteObject` on the object). Grant it per bucket on the key:
+
+```json
+{
+  "statement": [
+    { "action": ["fs:ImportFromStorage"], "effect": "allow", "resource": "arn:lakefs:fs:::namespace/gs://my-bucket/*" }
+  ]
+}
+```
+
+lakeFS does not read the object when it is linked, so a link to data it has no access to only fails when someone reads it.
+
+`lakefs.allowedSchemaBucketsForLinking` is **deprecated and has no effect**. It is still accepted, with a warning.
 
 ## Usage Example
 
@@ -164,6 +161,8 @@ params.input = 'lakefs://my-repo/main/path/to/**/config.yaml'
 params.output_dir = 'lakefs://my-repo/output/path/to/'
 
 process EXAMPLE_PROCESS {
+    // published as a copy; add tags: ['lakefs.transfer': 'link'] to link instead (see "Copy and link" above)
+    publishDir params.output_dir
 
     input:
     path my_file

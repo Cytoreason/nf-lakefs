@@ -89,27 +89,21 @@ class LakeFSSameRepoCopySpec extends Specification implements LakeFSBaseSpec {
         readObject(target) == 'same repo copy\n'
     }
 
-    def 'a link lakeFS rejects (address inside the repository namespace) falls back to a copy'() {
-        given: 'the repository bucket is whitelisted, so the plugin tries to link, and lakeFS refuses (needs a signature)'
+    def 'createLink of a file stored in the repository itself is made with the copy API'() {
+        given:
         configure()
-        def source = lakeFSpath("lakefs://${REPO}/${srcBranch}/copy-test/fallback/src.txt")
-        def target = lakeFSpath("lakefs://${REPO}/${dstBranch}/published/fallback/dst.txt")
-        Files.write(source, 'fallback copy\n'.bytes)
-        def sourceAddress = physicalAddressOf(srcBranch, 'copy-test/fallback/src.txt')
-        def uri = URI.create(sourceAddress)
-        ((NextflowLakeFSFileSystemProvider) source.fileSystem.provider()).allowedSchemaBucketsForLinking = [URI.create("${uri.scheme}://${uri.authority}")]
+        def source = lakeFSpath("lakefs://${REPO}/${srcBranch}/copy-test/own/src.txt")
+        def target = lakeFSpath("lakefs://${REPO}/${dstBranch}/published/own/dst.txt")
+        Files.write(source, 'own file\n'.bytes)
 
         when:
-        Files.copy(source, target)
+        Files.createLink(target, source)
 
         then:
-        readObject(target) == 'fallback copy\n'
-
-        cleanup:
-        ((NextflowLakeFSFileSystemProvider) source.fileSystem.provider()).allowedSchemaBucketsForLinking = []
+        readObject(target) == 'own file\n'
     }
 
-    def 'a source linked to storage outside the repository is linked again, not copied'() {
+    def 'a linked source is copied by Files.copy and linked by createLink'() {
         given: 'an object on the base branch whose data lives outside the repository (linked from the executor bucket)'
         configure()
         def external = null
@@ -128,15 +122,14 @@ class LakeFSSameRepoCopySpec extends Specification implements LakeFSBaseSpec {
                 .checksum(external.checksum).sizeBytes(external.sizeBytes)).execute()
         def source = lakeFSpath("lakefs://${REPO}/${srcBranch}/copy-test/linked.parquet")
         def target = lakeFSpath("lakefs://${REPO}/${dstBranch}/published/linked.parquet")
-        ((NextflowLakeFSFileSystemProvider) source.fileSystem.provider()).allowedSchemaBucketsForLinking = [URI.create('gs://cyto_cc')]
+        def copied = lakeFSpath("lakefs://${REPO}/${dstBranch}/published/copied.parquet")
 
         when:
-        Files.copy(source, target)
+        Files.createLink(target, source)
+        Files.copy(source, copied)
 
-        then: 'the target references the same data'
+        then: 'the link references the same data, the copy does not'
         physicalAddressOf(dstBranch, 'published/linked.parquet') == external.physicalAddress
-
-        cleanup:
-        ((NextflowLakeFSFileSystemProvider) source.fileSystem.provider()).allowedSchemaBucketsForLinking = []
+        physicalAddressOf(dstBranch, 'published/copied.parquet') != external.physicalAddress
     }
 }

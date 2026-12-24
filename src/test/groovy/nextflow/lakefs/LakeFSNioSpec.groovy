@@ -439,7 +439,7 @@ class LakeFSNioSpec extends Specification implements LakeFSBaseSpec {
     }
 
     @Requires({ System.getenv('GOOGLE_PROJECT') && System.getenv('GOOGLE_REGION') && System.getenv('GOOGLE_EXT_BUCKET') })
-    def 'should link a remote file to a repo which is backed by same file system but not the same bucket when using copy'() {
+    def 'should link a remote file to a repo which is backed by same file system but not the same bucket when using copy with the link tag'() {
         given:
         setupConfig(transferMode)
         def TEXT = "Hello world!"
@@ -463,6 +463,8 @@ class LakeFSNioSpec extends Specification implements LakeFSBaseSpec {
                 .collect { schemaBucket -> URI.create(schemaBucket.toString()) }
         and:
 
+        // a plain copy copies: the tag asks for the link
+        lakeFSPath.setTags(['lakefs.transfer': 'link'])
         FileHelper.copyPath(gcsSource, lakeFSPath)
 
         then:
@@ -571,7 +573,7 @@ class LakeFSNioSpec extends Specification implements LakeFSBaseSpec {
     }
 
     @Requires({ System.getenv('AWS_ACCESS_KEY_ID') && System.getenv('AWS_SECRET_ACCESS_KEY') && System.getenv('AWS_EXT_BUCKET') })
-    def 'should link a remote S3 file to a repo which is backed by same file system but not the same bucket when using copy'() {
+    def 'should link a remote S3 file to a repo which is backed by same file system but not the same bucket when using copy with the link tag'() {
         given:
         setupConfig(transferMode)
         def TEXT = "Hello world!"
@@ -592,6 +594,8 @@ class LakeFSNioSpec extends Specification implements LakeFSBaseSpec {
         provider.allowedSchemaBucketsForLinking = ["gs://some-other-bucket", "s3://$s3Bucket"]
                 .collect { schemaBucket -> URI.create(schemaBucket.toString()) }
         and:
+        // a plain copy copies: the tag asks for the link
+        lakeFSPath.setTags(['lakefs.transfer': 'link'])
         FileHelper.copyPath(s3Source, lakeFSPath)
 
         then:

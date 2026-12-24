@@ -259,7 +259,7 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
                 objectPath.endsWith('/') ? objectPath + otherPath.objectPath :
                         objectPath + '/' + otherPath.objectPath
 
-        return new NextflowLakeFSPath(lakeFSFileSystem, newPath)
+        return child(newPath)
     }
 
     @Override
@@ -277,7 +277,19 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
                 objectPath.endsWith('/') ? objectPath + other :
                         objectPath + '/' + other
 
-        return new NextflowLakeFSPath(lakeFSFileSystem, newPath)
+        return child(newPath)
+    }
+
+    /**
+     * A path under this one inherits the transfer tag: Nextflow tags only the directory it publishes, and copies a
+     * lakeFS directory by resolving each file under it.
+     */
+    private NextflowLakeFSPath child(String newPath) {
+        final result = new NextflowLakeFSPath(lakeFSFileSystem, newPath)
+        final transfer = NextflowLakeFSFileSystemProvider.transferTag(tags)
+        if (transfer != null)
+            result.tags = [(NextflowLakeFSFileSystemProvider.TRANSFER_TAG): transfer]
+        return result
     }
 
     @Override
@@ -422,6 +434,11 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
 
     @Override
     void setTags(Map<String, String> tags) {
+        // checked here and not at the transfer: Nextflow sets the tags before it, outside failOnError,
+        // so a wrong value stops the run like a wrong publish mode does
+        final transfer = NextflowLakeFSFileSystemProvider.transferTag(tags)
+        if (transfer != null && !(transfer in ['link', 'copy']))
+            throw new IllegalArgumentException("Invalid value '$transfer' for the '${NextflowLakeFSFileSystemProvider.TRANSFER_TAG}' tag of ${toUriString()}: use 'link' or 'copy'")
         this.tags = tags
     }
 

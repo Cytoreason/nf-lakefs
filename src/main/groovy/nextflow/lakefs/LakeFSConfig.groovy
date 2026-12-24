@@ -51,7 +51,7 @@ class LakeFSConfig implements ConfigScope {
     final String connectTimeout
 
     @ConfigOption
-    @Description('DEPRECATED, use the lakeFS permission fs:ImportFromStorage on arn:lakefs:fs:::namespace/<address> and set this to [\'*\']. Whitelist of cloud storage scheme+bucket prefixes (e.g. s3://my-bucket, gs://my-bucket) that are allowed as link sources when the source bucket differs from the repository\'s backing bucket. Only used with `physical_path` transfer mode.')
+    @Description('DEPRECATED, has no effect: restrict what may be linked with the lakeFS permission fs:ImportFromStorage on arn:lakefs:fs:::namespace/<address>')
     final List<String> allowedSchemaBucketsForLinking
 
     @ConfigOption
