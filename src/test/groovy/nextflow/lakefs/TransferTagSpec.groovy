@@ -80,21 +80,19 @@ class TransferTagSpec extends Specification {
         'copy' | true
     }
 
-    def 'an unknown tag value fails'() {
+    def 'an unknown tag value fails as soon as Nextflow sets it, before any transfer, like a wrong publish mode'() {
         given:
         def client = Mock(LakeFSSDKClient)
-        def provider = providerWith(client)
+        def target = path(providerWith(client), 'b/out.parquet')
 
         when:
-        provider.copy(path(provider, 'a/out.parquet'), path(provider, 'b/out.parquet', ['lakefs.transfer': 'lnik']))
+        target.setTags(['lakefs.transfer': 'lnik'])
 
         then:
-        _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
-        _ * client.getPathStats(*_) >> linkedStats()
         def e = thrown(IllegalArgumentException)
         e.message.contains('lnik')
-        0 * client.linkPhysicalAddress(*_)
-        0 * client.copyObject(*_)
+        e.message.contains('lakefs://repo/main/b/out.parquet')
+        0 * client._
     }
 
     def 'tag link together with copyNoFollow fails'() {

@@ -422,6 +422,11 @@ class NextflowLakeFSPath implements Path, TagAwareFile {
 
     @Override
     void setTags(Map<String, String> tags) {
+        // checked here and not at the transfer: Nextflow sets the tags before it, outside failOnError,
+        // so a wrong value stops the run like a wrong publish mode does
+        final transfer = NextflowLakeFSFileSystemProvider.transferTag(tags)
+        if (transfer != null && !(transfer in ['link', 'copy']))
+            throw new IllegalArgumentException("Invalid value '$transfer' for the '${NextflowLakeFSFileSystemProvider.TRANSFER_TAG}' tag of ${toUriString()}: use 'link' or 'copy'")
         this.tags = tags
     }
 

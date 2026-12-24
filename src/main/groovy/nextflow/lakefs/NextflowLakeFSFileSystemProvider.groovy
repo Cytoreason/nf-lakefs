@@ -122,7 +122,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         if (isSourceDirectory) {
             if (log.isDebugEnabled())
                 log.debug("******** staging directory " + lakeFSTarget + " to remote " + remoteDestination.toString())
-            if (transferTag(lakeFSTarget) == null)
+            if (transferTag(lakeFSTarget.tags) == null)
                 CopyMoveHelper.copyDirectory(source, remoteDestination, options)
             else
                 copyTaggedDirectory(source, lakeFSTarget, options)
@@ -188,9 +188,9 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
     /** Publish tag that chooses between linking and copying: {@code tags: ['lakefs.transfer': 'link' | 'copy']}. */
     static final String TRANSFER_TAG = 'lakefs.transfer'
 
-    private static String transferTag(NextflowLakeFSPath target) {
+    static String transferTag(Map<String, String> tags) {
         // keys and values may be GStrings
-        return target.tags?.find { it.key.toString() == TRANSFER_TAG }?.value?.toString()
+        return tags?.find { it.key.toString() == TRANSFER_TAG }?.value?.toString()
     }
 
     /**
@@ -199,13 +199,11 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
      */
     private static boolean shouldLink(NextflowLakeFSPath target, CopyOption... options) {
         final boolean followLinks = CopyOptions.parse(options).followLinks()
-        final String tag = transferTag(target)
+        final String tag = transferTag(target.tags)
         if (tag == null)
             return followLinks
         if (tag == 'copy')
             return false
-        if (tag != 'link')
-            throw new IllegalArgumentException("Invalid value '$tag' for the '$TRANSFER_TAG' tag of ${FilesEx.toUriString(target)}: use 'link' or 'copy'")
         if (!followLinks)
             throw new IllegalArgumentException("The tag '$TRANSFER_TAG: link' contradicts publish mode 'copyNoFollow' for ${FilesEx.toUriString(target)}")
         return true
@@ -213,7 +211,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
 
     /** Nextflow tags only the directory itself, and its directory copy would neither pass the tag on nor link. */
     private void copyTaggedDirectory(Path source, NextflowLakeFSPath target, CopyOption... options) {
-        final tags = [(TRANSFER_TAG): transferTag(target)]
+        final tags = [(TRANSFER_TAG): transferTag(target.tags)]
         Files.walkFileTree(source, EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE, new SimpleFileVisitor<Path>() {
             @Override
             FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {

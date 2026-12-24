@@ -141,7 +141,7 @@ publishDir "lakefs://my-repo/main/out", mode: 'copy', tags: ['lakefs.transfer': 
 | `copy` | the data is copied, from `lakefs://`, `gs://` or `s3://` sources |
 | not set | linked wherever possible; copied with `copyNoFollow` |
 
-Any other value fails the transfer, as does `link` together with `copyNoFollow`. The tag is not stored in the object's metadata and applies to every file of a directory output. A linked file depends on the storage it points at.
+Any other value stops the run when publishing starts, like a wrong publish `mode`, whatever `failOnError` says. `link` together with `copyNoFollow` fails the transfer. The tag is not stored in the object's metadata and applies to every file of a directory output. A linked file depends on the storage it points at.
 
 #### lakeFS decides: a refused link fails (0.9.0)
 
