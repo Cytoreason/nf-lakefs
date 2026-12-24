@@ -485,7 +485,7 @@ class NextflowLakeFSFileSystemProviderSpec extends Specification {
         1 * client.copyObject('repo', 'work', 'a/out.parquet', 'main', 'b/out.parquet')
     }
 
-    def 'copy does not link a presigned source address (signed_url mode) and uses the server side copy'() {
+    def 'copy links in signed_url mode too: the link uses the physical address, not the presigned one'() {
         given:
         def client = Mock(LakeFSSDKClient)
         def provider = providerLinkingFrom(client)
@@ -498,9 +498,10 @@ class NextflowLakeFSFileSystemProviderSpec extends Specification {
 
         then:
         _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
-        _ * client.getPathStats(*_) >> objectStats('a/out.parquet', 'https://storage.googleapis.com/cyto_cc/wf-1/out.parquet?X-Goog-Signature=abc')
-        0 * client.linkPhysicalAddress(*_)
-        1 * client.copyObject('repo', 'work', 'a/out.parquet', 'main', 'b/out.parquet')
+        _ * client.getPathStats('repo', 'work', 'a/out.parquet', false) >> objectStats('a/out.parquet', 'gs://cyto_cc/wf-1/out.parquet')
+        _ * client.getPathStats('repo', 'work', 'a/out.parquet', true) >> objectStats('a/out.parquet', 'https://storage.googleapis.com/cyto_cc/wf-1/out.parquet?X-Goog-Signature=abc')
+        1 * client.linkPhysicalAddress('repo', 'main', 'b/out.parquet', { it.staging.physicalAddress == 'gs://cyto_cc/wf-1/out.parquet' })
+        0 * client.copyObject(*_)
     }
 
     def 'a link that lakeFS rejects does not fail the upload, it falls back to the copy path'() {

@@ -57,7 +57,7 @@ lakefs {
 | `autoCreateBranchSource` | No | `main` | Source branch to create new branches from |
 | `readTimeout` | No | `60s` | HTTP read timeout for lakeFS API calls |
 | `connectTimeout` | No | `30s` | HTTP connect timeout for lakeFS API calls |
-| `allowedSchemaBucketsForLinking` | No | `[]` | **Deprecated**: use the lakeFS permission `fs:ImportFromStorage` and set this to `['*']` (see below). Whitelist of cloud storage scheme+bucket entries (e.g. `s3://bucket`, `gs://bucket`; bucket name patterns such as `gs://*-public-*` or `*` for any are accepted, see below) allowed as link sources when the source bucket differs from the repository's backing bucket. Only used with `physical_path` transfer mode. |
+| `allowedSchemaBucketsForLinking` | No | `[]` | **Deprecated**: use the lakeFS permission `fs:ImportFromStorage` and set this to `['*']` (see below). Whitelist of cloud storage scheme+bucket entries (e.g. `s3://bucket`, `gs://bucket`; bucket name patterns such as `gs://*-public-*` or `*` for any are accepted, see below) allowed as link sources when the source bucket differs from the repository's backing bucket. Linking does not depend on `transferMode`, which only decides how data is copied. |
 | `autoCommit` | No | `false` | Automatically commit the branch backing the workflow output directory once the workflow completes successfully; the run works on a private branch that is merged at the end. See [Committing Changes](#committing-changes). |
 | `autoCommitWorkDir` | No | `true` | The same for the branch backing the work directory (`bucketDir` / `workDir`), when it is a `lakefs://` path. |
 ### Auto-Create Branch
@@ -159,6 +159,8 @@ output {
 **Which value?**
 - `copy` for results that must stay readable on their own: a linked file depends on the storage it points at, and breaks if that data is deleted or expires.
 - `link` for large files whose source is kept at least as long as the published data: nothing is stored twice.
+
+Linking works in both transfer modes: it only records the source's storage address and moves no data. `transferMode` matters when the data is copied.
 
 Also note:
 - Any other value stops the run when publishing starts, like a wrong publish `mode`, whatever `failOnError` says.

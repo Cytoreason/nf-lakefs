@@ -709,13 +709,14 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
      * Copy one lakeFS object to another lakeFS path. Link first: when the source object points at storage outside
      * the target repository's own namespace (for example a task output linked from the executor's bucket) the target
      * just references the same data, which is then stored once. If the link is not possible (the storage is not
-     * allowed for linking, a presigned address, an address inside the target namespace that lakeFS only accepts when
+     * allowed for linking, an address inside the target namespace that lakeFS only accepts when
      * signed) or lakeFS rejects it, fall back to a copy: lakeFS's server side copy within one repository, the data
      * through the source's physical address between repositories.
      * (Replacing the link by a copy altogether would store every published output twice.)
      */
     private void copyObject(NextflowLakeFSPath source, NextflowLakeFSPath target, CopyOption... options) {
-        def stats = lakeFSClient.getPathStats(source.repository(), source.apiRef(), source.objectPath, transferMode.presign)
+        // a link records the storage address, so ask for it unsigned in every transfer mode: no data moves
+        def stats = lakeFSClient.getPathStats(source.repository(), source.apiRef(), source.objectPath, false)
         final String address = stats?.physicalAddress
         target.setCachedAttributes(null) // this is about to change
 
@@ -743,7 +744,10 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         } else {
             if (log.isDebugEnabled())
                 log.debug("copying file " + address + " in " + target)
-            upload(FileHelper.asPath(address), target, options)
+            // copying the data is where the transfer mode matters: signed_url reads it through a presigned address
+            final String readAddress = transferMode.presign ?
+                    lakeFSClient.getPathStats(source.repository(), source.apiRef(), source.objectPath, true).physicalAddress : address
+            upload(FileHelper.asPath(readAddress), target, options)
         }
     }
 
