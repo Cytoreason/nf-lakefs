@@ -154,7 +154,7 @@ output {
 | `copy` | the data is copied, from `lakefs://`, `gs://` or `s3://` sources |
 | not set | linked wherever possible; copied with `mode: 'copyNoFollow'` |
 
-**Why not `mode`?** For a `lakefs://` destination Nextflow cannot create symbolic or hard links, so it turns an unset mode, `symlink`, `rellink` and `link` into `copy` before the plugin is called. The plugin cannot tell them apart from `mode: 'copy'`, and links wherever it can. So **`mode: 'copy'` does not guarantee a copy** on lakeFS, unlike on a local file system. `copyNoFollow` does copy, but its name is about symbolic links.
+**Why not `mode`?** Because **Nextflow forces `copy` on a non-local path**. Symbolic and hard links only exist on a local file system, so for a `lakefs://` destination Nextflow turns an unset mode, `symlink`, `rellink` and `link` into `copy` before the plugin is called. The plugin cannot tell them apart from `mode: 'copy'`, and links wherever it can. So **`mode: 'copy'` does not guarantee a copy** on lakeFS, unlike on a local file system. `copyNoFollow` does copy, but its name is about symbolic links.
 
 **Which value?**
 - `copy` for results that must stay readable on their own: a linked file depends on the storage it points at, and breaks if that data is deleted or expires.
