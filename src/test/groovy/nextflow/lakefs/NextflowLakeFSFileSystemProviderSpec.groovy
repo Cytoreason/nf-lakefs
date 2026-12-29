@@ -1,5 +1,7 @@
 package nextflow.lakefs
 
+import io.lakefs.clients.sdk.model.StagingLocation
+import com.sun.net.httpserver.HttpServer
 import io.lakefs.clients.sdk.ApiException
 import io.lakefs.clients.sdk.model.ObjectStats
 import spock.lang.Specification
@@ -462,27 +464,51 @@ class NextflowLakeFSFileSystemProviderSpec extends Specification {
         0 * client.copyObject(*_)
         def e = thrown(UnsupportedOperationException)
         e.message.contains(address)
+        e.message.contains('only files already in gs:// storage can be linked')
 
         where:
         address << ['s3://cyto_cc/x', 'https://storage.googleapis.com/cyto_cc/x']
     }
 
-    def 'createLink of a local file cannot be made'() {
+    def '#how uploads a local file, which cannot be linked'() {
         given:
+        def received = new ByteArrayOutputStream()
+        def server = HttpServer.create(new InetSocketAddress('127.0.0.1', 0), 0)
+        server.createContext('/') { exchange ->
+            received << exchange.requestBody
+            exchange.responseHeaders.add('x-goog-hash', 'crc32c=AAAAAA==')
+            exchange.sendResponseHeaders(200, -1)
+            exchange.close()
+        }
+        server.start()
         def client = Mock(LakeFSSDKClient)
         def provider = providerFor(client)
-        def tmp = java.nio.file.Files.createTempFile('link', '.txt')
+        provider.transferMode = NextflowLakeFSFileSystemProvider.TransferMode.signedURL
+        def staging = new StagingLocation()
+                .physicalAddress('gs://repo-bucket/lakefs/ns/data/new')
+                .presignedUrl("http://127.0.0.1:${server.address.port}/put".toString())
+        def source = java.nio.file.Files.createTempFile('local', '.json')
+        source.text = 'local data'
+        def target = lakeFSPathIn(provider, 'repo', 'main', 'b/out.json')
 
         when:
-        provider.createLink(lakeFSPathIn(provider, 'repo', 'main', 'b/out.txt'), tmp)
+        request(provider, source, target)
 
         then:
-        _ * client.getRepositoryStorageNamespace('repo') >> NAMESPACE
-        0 * client.linkPhysicalAddress(*_)
-        thrown(UnsupportedOperationException)
+        1 * client.getStagingLocation('repo', 'main', 'b/out.json', true) >> staging
+        1 * client.linkPhysicalAddress('repo', 'main', 'b/out.json', {
+            it.staging.physicalAddress == 'gs://repo-bucket/lakefs/ns/data/new' && it.sizeBytes == 10L
+        })
+        received.toString() == 'local data'
 
         cleanup:
-        java.nio.file.Files.deleteIfExists(tmp)
+        server?.stop(0)
+        java.nio.file.Files.deleteIfExists(source)
+
+        where:
+        how            | request
+        'createLink'   | { p, s, t -> p.createLink(t, s) }
+        'the link tag' | { p, s, t -> t.setTags(['lakefs.transfer': 'link']); p.upload(s, t) }
     }
 
     def 'createLink of a directory is not supported'() {

@@ -96,6 +96,8 @@ aws {
 | `publishDir` or workflow output with `tags: ['lakefs.transfer': 'link']` | link |
 | `Files.createLink(target, source)` | link |
 
+**Local files are uploaded (0.10.1).** A link points at an object that is already in cloud storage, so a file on local disk (local executor, `exec:` processes, `collectFile`) is uploaded even when you ask to link it, and the log says `Not a link: ... is a local file`. A file in cloud storage is linked or the run fails.
+
 **Upgrading from 0.9.0 or earlier:** publishing used to link wherever it could. It now copies, which takes more storage and time. Add the `link` tag where you want the old behaviour. nf-cytocc up to 0.5.1 collects task outputs with a copy, so it stores them twice with this version.
 
 #### Linking when publishing: the `lakefs.transfer` tag

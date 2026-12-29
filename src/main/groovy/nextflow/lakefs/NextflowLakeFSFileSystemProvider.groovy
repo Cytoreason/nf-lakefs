@@ -136,46 +136,62 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         } else {
             lakeFSTarget.setCachedAttributes(null)//clear attributes as this might change
             if (wantsLink(lakeFSTarget, options)) {
-                linkExternal(source, lakeFSTarget)
-                return
+                if (!isLocal(source)) {
+                    linkExternal(source, lakeFSTarget)
+                    return
+                }
+                logLocalUpload(source, lakeFSTarget)
             }
-            // Generate a new backend staging location to upload the target to
-            def targetStagingLocation = lakeFSClient.getStagingLocation(lakeFSTarget.repository(), lakeFSTarget.apiRef(), lakeFSTarget.objectPath, transferMode.presign)
-            if (log.isDebugEnabled())
-                log.debug("******** staging " + lakeFSTarget + " to " + targetStagingLocation.physicalAddress.toString())
-            switch (transferMode) {
-                case TransferMode.signedURL:
-                    // Pass the source size so the PUT streams a fixed-length body instead of buffering it
-                    // all in memory (HttpURLConnection's byte[] is capped at Integer.MAX_VALUE ~= 2 GiB).
-                    // Works for the normal publish (source is a local file). For a lakefs->lakefs copy the
-                    // source is a presigned-HTTPS path whose Files.size() throws (a nextflow XFileSystemProvider
-                    // module-access bug), so we fall back to -1: that path keeps buffering and stays ~2 GiB capped.
-                    long sourceSize = -1
-                    try { sourceSize = Files.size(source) } catch (Throwable ignored) {}
-                    def conn = SignedUrlWriteOnlyChannel.createHttpConnection(targetStagingLocation, sourceSize)
-                    long bytesWritten
-                    try (OutputStream os = conn.getOutputStream()) {
-                        bytesWritten = Files.copy(source, os)
-                    }
-                    // Use the checksum the backend computed over what it actually stored (authoritative):
-                    // crc32c from GCS's x-goog-hash, crc64nvme from S3's x-amz-checksum-crc64nvme. Size is the
-                    // number of bytes we streamed (S3's PUT response carries no object-size header).
-                    def flatHeaders = SignedUrlWriteOnlyChannel.getUploadHttpHeadersAndCloseConnection(conn, targetStagingLocation)
-                    linkLakeFSToBackendFileWithMetadata([checksum: CloudProvidersSpecificFactories.resolveUploadChecksum(flatHeaders), size: bytesWritten], lakeFSTarget, targetStagingLocation)
-                    break
-                case TransferMode.physicalPath:
-                    // Scheme-agnostic: copy to the backend via its own NIO (gs:// -> nf-google, s3:// -> nf-amazon)
-                    // and link the checksum getLinkMetadata reads back from the stored object.
-                    def cloudStoragePhysicalPath = FileHelper.asPath(targetStagingLocation.physicalAddress)
-
-                    def targetPhysicalPath = FilesEx.copyTo(source, cloudStoragePhysicalPath)
-                    if (log.isDebugEnabled())
-                        log.debug("******** target cloudStoragePhysicalPath " + targetPhysicalPath + "was created from " + source)
-                    linkLakeFSToBackendFile(targetPhysicalPath, lakeFSTarget, targetStagingLocation)
-                    break
-                default: throw new RuntimeException("only signed url and physical path are supported")
-            }
+            uploadFile(source, lakeFSTarget)
         }
+    }
+
+    private void uploadFile(Path source, NextflowLakeFSPath lakeFSTarget) {
+        // Generate a new backend staging location to upload the target to
+        def targetStagingLocation = lakeFSClient.getStagingLocation(lakeFSTarget.repository(), lakeFSTarget.apiRef(), lakeFSTarget.objectPath, transferMode.presign)
+        if (log.isDebugEnabled())
+            log.debug("******** staging " + lakeFSTarget + " to " + targetStagingLocation.physicalAddress.toString())
+        switch (transferMode) {
+            case TransferMode.signedURL:
+                // Pass the source size so the PUT streams a fixed-length body instead of buffering it
+                // all in memory (HttpURLConnection's byte[] is capped at Integer.MAX_VALUE ~= 2 GiB).
+                // Works for the normal publish (source is a local file). For a lakefs->lakefs copy the
+                // source is a presigned-HTTPS path whose Files.size() throws (a nextflow XFileSystemProvider
+                // module-access bug), so we fall back to -1: that path keeps buffering and stays ~2 GiB capped.
+                long sourceSize = -1
+                try { sourceSize = Files.size(source) } catch (Throwable ignored) {}
+                def conn = SignedUrlWriteOnlyChannel.createHttpConnection(targetStagingLocation, sourceSize)
+                long bytesWritten
+                try (OutputStream os = conn.getOutputStream()) {
+                    bytesWritten = Files.copy(source, os)
+                }
+                // Use the checksum the backend computed over what it actually stored (authoritative):
+                // crc32c from GCS's x-goog-hash, crc64nvme from S3's x-amz-checksum-crc64nvme. Size is the
+                // number of bytes we streamed (S3's PUT response carries no object-size header).
+                def flatHeaders = SignedUrlWriteOnlyChannel.getUploadHttpHeadersAndCloseConnection(conn, targetStagingLocation)
+                linkLakeFSToBackendFileWithMetadata([checksum: CloudProvidersSpecificFactories.resolveUploadChecksum(flatHeaders), size: bytesWritten], lakeFSTarget, targetStagingLocation)
+                break
+            case TransferMode.physicalPath:
+                // Scheme-agnostic: copy to the backend via its own NIO (gs:// -> nf-google, s3:// -> nf-amazon)
+                // and link the checksum getLinkMetadata reads back from the stored object.
+                def cloudStoragePhysicalPath = FileHelper.asPath(targetStagingLocation.physicalAddress)
+
+                def targetPhysicalPath = FilesEx.copyTo(source, cloudStoragePhysicalPath)
+                if (log.isDebugEnabled())
+                    log.debug("******** target cloudStoragePhysicalPath " + targetPhysicalPath + "was created from " + source)
+                linkLakeFSToBackendFile(targetPhysicalPath, lakeFSTarget, targetStagingLocation)
+                break
+            default: throw new RuntimeException("only signed url and physical path are supported")
+        }
+    }
+
+    /** A local file has no object in storage to point at, so asking to link it uploads it. */
+    private static boolean isLocal(Path source) {
+        return source.toUri().scheme == 'file'
+    }
+
+    private static void logLocalUpload(Path source, NextflowLakeFSPath target) {
+        log.info("Not a link: ${FilesEx.toUriString(source)} is a local file, so it is uploaded to ${FilesEx.toUriString(target)}")
     }
 
     /** Publish tag that chooses between linking and copying: {@code tags: ['lakefs.transfer': 'link' | 'copy']}. */
@@ -220,7 +236,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
     }
 
     /**
-     * The one way to link, for createLink() and the tag. It never falls back to a copy.
+     * The one way to link, for createLink() and the tag. It never falls back to a copy (local files are uploaded before this).
      *
      * @throws UnsupportedOperationException when the address is not of the repository's storage type
      * @throws LinkDeniedException when lakeFS policy refuses (401/403)
@@ -230,7 +246,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         // not a permission question: lakeFS does not read the object, a link across storage types would only fail on read
         final String storage = schemeOf(getRepositoryStorageNamespace(target.repository()))
         if (schemeOf(address) != storage)
-            throw new UnsupportedOperationException("Cannot link ${address} to ${FilesEx.toUriString(target)}: the repository is on ${storage}:// storage")
+            throw new UnsupportedOperationException("Cannot link ${address} to ${FilesEx.toUriString(target)}: only files already in ${storage}:// storage can be linked into this repository")
         if (log.isDebugEnabled())
             log.debug("******** linking physical " + address + " to " + target)
         final staging = new StagingLocation()
@@ -442,6 +458,10 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
         lakeFSTarget.setCachedAttributes(null)
         if (existingSource instanceof NextflowLakeFSPath)
             linkLakeFSSource((NextflowLakeFSPath) existingSource, lakeFSTarget)
+        else if (isLocal(existingSource)) {
+            logLocalUpload(existingSource, lakeFSTarget)
+            uploadFile(existingSource, lakeFSTarget)
+        }
         else
             linkExternal(existingSource, lakeFSTarget)
     }
