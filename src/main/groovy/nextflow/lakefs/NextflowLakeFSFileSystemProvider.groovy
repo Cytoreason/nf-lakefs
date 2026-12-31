@@ -232,7 +232,8 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
 
     /** Links the target to a file outside lakeFS (gs://, s3://), or throws. */
     private void linkExternal(Path source, NextflowLakeFSPath target) {
-        link(source.toUri().toASCIIString(), target) { CloudProvidersSpecificFactories.getLinkMetadata(source) }
+        // lakeFS takes the address literally: the object name as it is in storage, not a percent-encoded URI
+        link(FilesEx.toUriString(source.toAbsolutePath()), target) { CloudProvidersSpecificFactories.getLinkMetadata(source) }
     }
 
     /**
@@ -1085,7 +1086,7 @@ class NextflowLakeFSFileSystemProvider extends FileSystemProvider implements Fil
                     // S3 exposes no checksum through NIO file attributes (unlike GCS's crc32c), so read the
                     // server-computed full-object crc64nvme via GetObjectAttributes. The upload stores crc64nvme
                     // because we run the SDK with requestChecksumCalculation=when_required (see NextflowLakeFSPlugin).
-                    def checksum = S3ChecksumReader.crc64nvmeHex(targetPhysicalPath.toUri().toString())
+                    def checksum = S3ChecksumReader.crc64nvmeHex(FilesEx.toUriString(targetPhysicalPath))
                     if (log.isTraceEnabled())
                         log.trace("resolved crc64nvme checksum ${checksum}")
                     return [checksum: checksum, size: targetAttributes.size()]
